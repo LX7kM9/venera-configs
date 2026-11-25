@@ -351,7 +351,7 @@
     },
     {
         "name": "GamerSky",
-        "fileName": "gamerskyu.js",
+        "fileName": "gamersky.js",
         "key": "gamersky",
         "version": "1.1.0",
         "description": "非个人自制，修复问题已至可用，增加漫画详情页链接复制，支持链接解析跳转"
