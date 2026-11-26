@@ -525,6 +525,13 @@
         "description": "官方版本，删除发现页无效的查看更多按键，增加漫画详情页链接复制，支持链接解析跳转"
     },
     {
+        "name": "NonHentai",
+        "fileName": "nonhentai.js",
+        "key": "nonhentai",
+        "version": "1.4.0",
+        "description": "官方版本，ehentai只显示Non-H分区内容的版本，增加分类页漫画类型分类标签"
+    },
+    {
         "name": "CCC追漫台",
         "fileName": "ccc.js",
         "key": "ccc",
@@ -544,6 +551,13 @@
         "key": "ManHuaGui",
         "version": "1.2.3",
         "description": "官方版本，增加漫画详情页链接复制，支持链接解析跳转，漫画柜已禁止香港、日本ip"
+    },
+    {
+        "name": "Non禁天堂",
+        "fileName": "nonjm.js",
+        "key": "nonjm",
+        "version": "1.9.6",
+        "description": "二改，禁漫天堂只显示非h内容的版本，增加漫画详情页链接复制，分享链接可手动修改域名"
     },
     {
         "name": "Cosplay联盟",
