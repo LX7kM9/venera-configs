@@ -3,7 +3,7 @@
 class YandeRe extends ComicSource {
     name = "yande.re"
     key = "yandere"
-    version = "4.9.4"
+    version = "5.0.0"
     minAppVersion = "1.6.0"
     url = "https://cdn.jsdelivr.net/gh/LX7kM9/venera-configs@main/yandere.js"
 
@@ -11,11 +11,36 @@ class YandeRe extends ComicSource {
 
     _imageCache = {}
     _comicCache = {}
+    _refreshPromise = null
 
+    // 标签缓存与刷新策略
+    static TAG_CACHE_KEY = "_tag_cache_v2"
+    static TAG_CACHE_TTL = 24 * 3600 * 1000      // 正常情况 24 小时刷新一次
+    static TAG_RETRY_INTERVAL = 60 * 60 * 1000   // 刷新失败后至少隔 1 小时再试
+    static TAG_FIRST_RETRY = 10 * 60 * 1000      // 首次没有缓存时，失败后 10 分钟再试
+
+    // 站点标签页 /tag 每页 50 条，按投稿数从多到少排列。
+    // 抓前 6 页（300 个）足够覆盖最常用的标签；全站十几万标签不可能全列。
+    static tagSources = [
+        { key: "general", type: null, order: "count", pages: 6, cap: 300, tagType: null },
+    ]
+
+    // 内置兜底标签（真实抓取自 https://yande.re/tag?order=count ，按投稿数排序）。
+    // 首次启动、还没联网刷新时也能显示真实的常用标签，而不是只有 12 个。
     static fallbackTags = [
-        "tagme", "seifuku", "thighhighs", "animal_ears",
-        "swimsuits", "pantsu", "no_bra", "cleavage",
-        "yukata", "lingerie", "wet", "cosplay",
+        ["thighhighs", 265298], ["no_bra", 209383], ["nipples", 204068], ["pantsu", 181127],
+        ["animal_ears", 169854], ["seifuku", 158980], ["swimsuits", 139183], ["cleavage", 124253],
+        ["skirt_lift", 123958], ["pussy", 120053], ["ass", 114620], ["open_shirt", 113045],
+        ["tail", 112774], ["dress", 107801], ["breasts", 104207], ["bikini", 97960],
+        ["wet", 96733], ["naked", 96534], ["pantyhose", 92236], ["see_through", 85689],
+        ["garter", 71981], ["bra", 71383], ["uncensored", 69427], ["horns", 60049],
+        ["cameltoe", 58498], ["heels", 56961], ["censored", 56913], ["nopan", 55395],
+        ["feet", 51764], ["megane", 51377], ["tagme", 49413], ["pointy_ears", 49193],
+        ["blue_archive", 48013], ["pussy_juice", 46948], ["nekomimi", 46378], ["stockings", 44797],
+        ["azur_lane", 44633], ["sweater", 43433], ["thong", 42941], ["genshin_impact", 42785],
+        ["cum", 42620], ["wings", 42473], ["penis", 42056], ["breast_hold", 41830],
+        ["bunny_ears", 41570], ["undressing", 40980], ["halo", 40246], ["erect_nipples", 40164],
+        ["maid", 39159],
     ]
 
     headers() {
@@ -157,67 +182,255 @@ class YandeRe extends ComicSource {
     }
 
     // ============ 热门标签缓存 ============
+    //
+    // 站点 /tag 页每页只有 50 条，而全站有十几万标签，不可能一次列完。
+    // 这里抓取「按投稿数排序」的前 6 页（最多 300 个），缓存后展示。
+    // 每次刷新都会把新抓到的标签合并进来，旧标签只要还在上限内也会保留。
+    //
+    // 注意：Venera 的 dynamic 分类 loader 是同步调用的（不能在里面 await 网络），
+    // 所以网络刷新只能放在 init() / 设置按钮里，loader 只读缓存。
 
-    _getHotTags() {
-        let cached = this.loadData("_hot_tags")
-        if (cached) {
+    _emptyTagLists() {
+        return { general: [] }
+    }
+
+    _normalizeTagItem(t) {
+        if (!t) return null
+        if (typeof t === "string") {
+            let n = t.trim()
+            return n ? { name: n, count: 0, type: "" } : null
+        }
+        let name = t.name === undefined || t.name === null ? "" : String(t.name).trim()
+        if (!name) return null
+        return {
+            name: name,
+            count: Number(t.count) || 0,
+            type: t.type === undefined || t.type === null ? "" : String(t.type),
+        }
+    }
+
+    _loadTagCache() {
+        let empty = this._emptyTagLists()
+        let raw = null
+        try { raw = this.loadData(YandeRe.TAG_CACHE_KEY) } catch (e) {}
+        if (raw) {
             try {
-                let obj = JSON.parse(cached)
-                if (Array.isArray(obj)) return obj
-                if (obj && Array.isArray(obj.tags)) return obj.tags
+                // 正常情况下是字符串；若宿主自动反序列化成了对象也兼容
+                let obj = typeof raw === "string" ? JSON.parse(raw) : raw
+                if (obj && obj.lists && typeof obj.lists === "object") {
+                    let lists = this._emptyTagLists()
+                    for (let k in lists) {
+                        let arr = obj.lists[k]
+                        if (!Array.isArray(arr)) continue
+                        lists[k] = arr.map(t => this._normalizeTagItem(t)).filter(Boolean)
+                    }
+                    return { t: Number(obj.t) || 0, a: Number(obj.a) || 0, lists: lists }
+                }
             } catch (e) {}
+        }
+        // 兼容旧版缓存：_hot_tags = { t, tags:[{name,count}] } 或纯数组
+        let legacy = null
+        try { legacy = this.loadData("_hot_tags") } catch (e) {}
+        if (legacy) {
+            try {
+                let obj = typeof legacy === "string" ? JSON.parse(legacy) : legacy
+                let arr = Array.isArray(obj) ? obj : (obj && Array.isArray(obj.tags) ? obj.tags : [])
+                let lists = this._emptyTagLists()
+                lists.general = arr.map(t => this._normalizeTagItem(t)).filter(Boolean)
+                let t = obj && obj.t ? Number(obj.t) || 0 : 0
+                return { t: t, a: 0, lists: lists }
+            } catch (e) {}
+        }
+        return { t: 0, a: 0, lists: empty }
+    }
+
+    _saveTagCache(cache) {
+        try {
+            this.saveData(YandeRe.TAG_CACHE_KEY, JSON.stringify(cache))
+        } catch (e) {
+            console.error("yande.re 标签缓存保存失败:", e)
+        }
+    }
+
+    _getTagList(key) {
+        let cache = this._loadTagCache()
+        let list = cache.lists[key]
+        if (list && list.length > 0) return list
+        if (key === "general") {
+            return YandeRe.fallbackTags.map(pair => ({
+                name: pair[0], count: pair[1], type: "general",
+            }))
         }
         return []
     }
 
-    init() {
-        let needRefresh = true
-        let cached = this.loadData("_hot_tags")
-        if (cached) {
-            try {
-                let obj = JSON.parse(cached)
-                if (obj && obj.t && Array.isArray(obj.tags)) {
-                    if (Date.now() - obj.t < 24 * 3600 * 1000) needRefresh = false
-                }
-            } catch (e) {}
-        }
-        if (needRefresh) this._refreshHotTags()
+    _needsTagRefresh(cache) {
+        let now = Date.now()
+        let lastSuccess = cache.t || 0
+        let lastAttempt = cache.a || 0
+        // 从来没成功过：首次失败后 10 分钟内不再重试，避免每次启动都卡网络
+        if (!lastSuccess) return now - lastAttempt > YandeRe.TAG_FIRST_RETRY
+        let stale = now - lastSuccess > YandeRe.TAG_CACHE_TTL
+        let retryReady = now - lastAttempt > YandeRe.TAG_RETRY_INTERVAL
+        return stale && retryReady
     }
 
-    async _refreshHotTags() {
+    init() {
         try {
-            let url = this._withLocale(this.base + "/tag?order=count")
-            let res = await Network.get(url, this.headers())
-            if (res.status !== 200) return
-            let doc = new HtmlDocument(res.body)
-            let tags = []
-            let rows = doc.querySelectorAll("table.highlightable tbody tr")
-            if (!rows || rows.length === 0) rows = doc.querySelectorAll("table tr")
-            if (!rows || rows.length === 0) { doc.dispose(); return }
-            for (let tr of rows) {
-                let countTd = tr.querySelector("td:nth-child(1)")
-                if (!countTd) continue
-                let count = parseInt(this._getText(countTd)) || 0
-                if (count < 10) continue
-                let nameTd = tr.querySelector("td:nth-child(2)")
-                if (!nameTd) continue
-                let links = nameTd.querySelectorAll("a")
-                if (!links || links.length === 0) continue
-                let name = ""
-                for (let a of links) {
-                    let t = this._getText(a)
-                    if (t && t !== "?") { name = t; break }
-                }
-                if (!name) continue
-                tags.push({ name: name, count: count })
-            }
-            doc.dispose()
-            if (tags.length > 0) {
-                this.saveData("_hot_tags", JSON.stringify({ t: Date.now(), tags: tags }))
+            let cache = this._loadTagCache()
+            if (this._needsTagRefresh(cache)) {
+                this._refreshTagCache().catch(e => {
+                    console.error("yande.re 标签刷新失败:", e)
+                })
             }
         } catch (e) {
-            console.error("yande.re 热门标签加载失败:", e)
+            console.error("yande.re 标签初始化失败:", e)
         }
+    }
+
+    _mergeTagList(oldList, newList, cap) {
+        let map = Object.create(null)
+        for (let t of (oldList || [])) {
+            if (t && t.name) map[t.name] = t
+        }
+        for (let t of (newList || [])) {
+            if (t && t.name) map[t.name] = t // 新抓到的数量覆盖旧缓存
+        }
+        let arr = Object.keys(map).map(n => map[n])
+        // 按投稿数从多到少排序：这样分页抓取、合并旧缓存后顺序依然正确，
+        // 新上榜的高热度标签也会自动排到前面。
+        arr.sort((a, b) => (b.count || 0) - (a.count || 0))
+        return arr.slice(0, cap)
+    }
+
+    _parseTagRows(body, tagType) {
+        let doc = new HtmlDocument(body)
+        try {
+            let rows = doc.querySelectorAll("table.highlightable tbody tr")
+            if (!rows || rows.length === 0) {
+                rows = doc.querySelectorAll("table.highlightable tr")
+            }
+            if (!rows || rows.length === 0) {
+                rows = doc.querySelectorAll("#content table tr")
+            }
+            if (!rows || rows.length === 0) return []
+
+            let tags = []
+            let seen = Object.create(null)
+            for (let tr of rows) {
+                // 不用 :nth-child，直接取该行的所有 td，兼容性更好
+                let tds = tr.querySelectorAll("td")
+                if (!tds || tds.length < 2) continue
+
+                let countText = this._getText(tds[0])
+                let count = parseInt(countText.replace(/[^\d]/g, ""), 10)
+                if (isNaN(count) || count < 0) count = 0
+
+                // 第二列形如：<a href="/wiki/show...">?</a><a href="/post?tags=xxx">xxx</a>
+                let name = ""
+                let links = tds[1].querySelectorAll("a")
+                for (let a of links) {
+                    let attrs = a.attributes || {}
+                    let href = attrs.href || ""
+                    let text = this._getText(a)
+                    if (!text || text === "?") continue
+                    if (href.indexOf("/post?tags=") >= 0) {
+                        name = text
+                        break
+                    }
+                    if (!name) name = text
+                }
+                if (!name) continue
+                try { name = decodeURIComponent(name) } catch (e) {}
+                name = name.trim()
+                if (!name || seen[name]) continue
+                seen[name] = true
+
+                let type = tagType || ""
+                if (!type && tds.length >= 3) {
+                    type = this._getText(tds[2]).trim().toLowerCase() || "general"
+                }
+                tags.push({ name: name, count: count, type: type || "general" })
+            }
+            return tags
+        } finally {
+            doc.dispose()
+        }
+    }
+
+    async _fetchTagPage(src, page) {
+        let url = this.base + "/tag?order=" + src.order
+        if (src.type !== null && src.type !== undefined && src.type !== "") {
+            url += "&type=" + src.type
+        }
+        if (page > 1) url += "&page=" + page
+        let res = await Network.get(this._withLocale(url), this.headers())
+        if (res.status !== 200) throw "HTTP " + res.status
+        return this._parseTagRows(res.body, src.tagType)
+    }
+
+    async _doRefreshTags() {
+        let cache = this._loadTagCache()
+        let changed = false
+        let hadError = false
+        for (let src of YandeRe.tagSources) {
+            for (let p = 1; p <= src.pages; p++) {
+                let part = null
+                try {
+                    part = await this._fetchTagPage(src, p)
+                } catch (e) {
+                    console.error("yande.re 标签页加载失败(" + src.key + " 第" + p + "页): " + e)
+                    hadError = true
+                    break
+                }
+                if (!part || part.length === 0) break
+                // 第一次刷新时把内置兜底标签也并进来，避免第一页抓取失败时列表变空
+                let oldList = cache.lists[src.key] || []
+                if (oldList.length === 0 && src.key === "general") {
+                    oldList = this._getTagList("general")
+                }
+                // 每抓完一页就合并并落盘：即使后面几页失败/被杀进程，前面的结果也不会丢
+                cache.lists[src.key] = this._mergeTagList(oldList, part, src.cap)
+                cache.a = Date.now()
+                this._saveTagCache(cache)
+                changed = true
+            }
+        }
+        cache.a = Date.now()
+        // 只有全部页面都成功才把「上次成功时间」推到 now；
+        // 中途失败的话保持旧时间，1 小时后会再补抓一次，而不是等 24 小时。
+        if (changed && !hadError) cache.t = cache.a
+        this._saveTagCache(cache)
+        return changed
+    }
+
+    async _refreshTagCache() {
+        if (this._refreshPromise) return this._refreshPromise
+        this._refreshPromise = this._doRefreshTags()
+        try {
+            return await this._refreshPromise
+        } catch (e) {
+            console.error("yande.re 标签刷新异常:", e)
+            return false
+        } finally {
+            this._refreshPromise = null
+        }
+    }
+
+    _categoryItems(key) {
+        let list = this._getTagList(key)
+        let items = []
+        for (let t of list) {
+            let label = t.count > 0 ? t.name + " (" + t.count + ")" : t.name
+            items.push({
+                label: label,
+                target: {
+                    page: "category",
+                    attributes: { category: "tag_search", param: t.name },
+                },
+            })
+        }
+        return items
     }
 
     // ============ 公共解析 ============
@@ -285,34 +498,11 @@ class YandeRe extends ComicSource {
         title: "yande.re",
         parts: [
             {
+                // 注意：Venera 的 dynamic loader 是同步调用的，这里只能读缓存。
+                // 真正的联网刷新在 init() 和设置里的「刷新标签库」按钮中完成。
                 name: "热门标签",
                 type: "dynamic",
-                loader: () => {
-                    let tags = this._getHotTags()
-                    let items = []
-                    if (tags.length === 0) {
-                        for (let name of YandeRe.fallbackTags) {
-                            items.push({
-                                label: name,
-                                target: {
-                                    page: "category",
-                                    attributes: { category: "tag_search", param: name },
-                                },
-                            })
-                        }
-                    } else {
-                        for (let t of tags) {
-                            items.push({
-                                label: t.name + " (" + t.count + ")",
-                                target: {
-                                    page: "category",
-                                    attributes: { category: "tag_search", param: t.name },
-                                },
-                            })
-                        }
-                    }
-                    return items
-                },
+                loader: () => this._categoryItems("general"),
             },
         ],
         enableRankingPage: false,
@@ -1068,6 +1258,13 @@ class YandeRe extends ComicSource {
 • 评级：全部 / 仅 Safe / 仅 Questionable / 仅 Explicit。
 • 在漫画详情页点击作者标签，会自动搜索该作者的所有作品。
 
+【分类页标签】
+• 站点 /tag 页每页只有 50 条，而全站有十几万标签，分类页展示的是「按投稿数排序」的前 300 个热门标签。
+• 首次启动会先显示内置的常用标签兜底，联网后在后台自动抓取并替换。
+• 标签库每 24 小时自动刷新一次；刷新时新出现的标签会合并进来，仍在前 300 名内的旧标签会保留。
+• 想立刻更新：设置 → 「刷新标签库」→ 立即刷新。刷新后返回分类页（或切换一次标签页）即可看到。
+• 标签后面的数字是该标签的投稿数量。
+
 【评论区】
 • yande.re 没有单帖评论区，只有全站评论流。
 • 脚本返回的是全站评论，支持翻页（读取 #paginator 的最大页码）。
@@ -1086,6 +1283,37 @@ class YandeRe extends ComicSource {
 • 收藏列表里没有刚收藏的图：下拉刷新一下收藏夹页面，yande.re 有一定缓存。`,
                     [{text: "知道了", callback: () => {}}])
             }
+        },
+        refresh_tags: {
+            title: "刷新标签库",
+            type: "callback",
+            buttonText: "立即刷新",
+            callback: async () => {
+                let loading = null
+                if (typeof UI.showLoading === "function") {
+                    try { loading = UI.showLoading(null) } catch (e) { loading = null }
+                }
+                let ok = false
+                try {
+                    ok = await this._refreshTagCache()
+                } catch (e) {
+                    console.error("yande.re 手动刷新标签失败:", e)
+                    ok = false
+                }
+                if (loading !== null && typeof UI.cancelLoading === "function") {
+                    try { UI.cancelLoading(loading) } catch (e) {}
+                }
+                if (ok) {
+                    UI.showDialog("标签已更新",
+`已重新抓取 yande.re 的热门标签（最多 300 个）。\n\n返回分类页后如果还是旧标签，请切到别的页面再切回来，或重启 App。`,
+                        [{text: "知道了", callback: () => {}}])
+                } else {
+                    UI.showDialog("刷新失败",
+`无法从 yande.re 获取标签，请检查网络后重试。\n\n如果一直失败，可能是触发了站点限流（HTTP 403/429），等几分钟再试。`,
+                        [{text: "知道了", callback: () => {}}])
+                }
+            },
+            description: "从 https://yande.re/tag?order=count 重新抓取热门标签（前 6 页，最多 300 个）。标签库每 24 小时会自动刷新一次，新标签会合并进来。"
         },
         locale: {
             title: "界面语言",

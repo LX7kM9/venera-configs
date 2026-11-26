@@ -1,20 +1,61 @@
 /**
  * 飞翔漫画 (ffppt.com) Venera 漫画源
  *
- * 基于 1.0.6 移植 1.0.7 的以下改动：
- * - 封面缓存 V2、最近更新封面补全与并发限制
- * - 目录并发抓取并按页序合并
- * - 章节图片 CDN 地址处理、瓜子图床无 Referer 请求
- * - 列表/首页封面空值回退占位图
+ * 版本: 1.1.1
+ * 站点: 飞翔漫画网 https://ffppt.com/ (帝国CMS / EmpireCMS, UTF-8)
  *
- * 保留：外部链接解析跳转、idMatch、ComicDetails.url 复制链接字段。
- * NO_COVER_PNG 请自行填入 Base64 PNG。
+ * 1.1.1 (2026-11-26):
+ * - 移除详情页的「预览」区块: 不再返回 thumbnails, 详情页不再显示封面大图预览.
+ *
+ * 1.1.0 修复 (2026-11-26):
+ * - 章节目录改为「首次全量 + 之后增量」: 长篇作品(如《武炼巅峰》)有 79 页目录,
+ *   旧实现每次打开都要重新请求全部 79 页, 网络稍差就会又慢又整页报错.
+ *   现在首次成功后把完整目录缓存到本地, 之后只请求详情页 + 最后一页,
+ *   秒级打开的同时也能发现新增章节.
+ * - 目录分页 10 路并发 + 单页 15 秒超时 + 失败自动重试 + 旧缓存兜底,
+ *   个别分页偶发失败不再让整个目录直接报错.
+ * - 详情页不再为了「验证封面」去抓章节页和图片, 直接使用详情页封面,
+ *   打开短篇漫画从 3-6 秒降到 1-2 秒.
+ * - 首页不再为「最近更新」逐部抓详情页补封面, 只复用封面缓存与最新列表页,
+ *   首页从 6 秒以上降到 1-2 秒.
+ * - 新增链接解析: 浏览器/分享里打开 https://ffppt.com/novel27073/ 可直接进入 App.
+ * - 网络异常统一为中文提示(超时/连接失败/HTTP 状态), 不再把 DioException 原文抛给界面.
+ * - 图片地址折叠多余斜杠, 避免图床二次跳转; 封面请求不再阻塞详情页.
+ *
+ * 历史版本:
+ * 1.0.8 (2026-11-19): 正文图片遵循原站 Referrer 策略; 识别图床 HTTP 200 的站点提示图.
+ * 1.0.7 (2026-11-16): 最近更新优先使用已验证封面; 补图限制并发.
+ * 1.0.6 (2026-11-14): 瓜子图床正文请求无 Referer.
+ * 1.0.5 (2026-11-13): 正文改用已验证 CDN 地址; 去掉封面字节回调.
+ * 1.0.4 (2026-11-13): img.dongman.la 改用其公布的 CDN 域名; 目录并发抓取并合并分页.
+ * 1.0.3 (2026-10-13): 首页文字更新条目补封面缓存.
+ * 1.0.2 (2026-10-13): 目录按 /novel{id}/?p=N 分页, 合并全部页面.
+ * 1.0.1: 首页最近更新空封面改用 favicon 占位; 图片请求头按站点分流.
+ *
+ * 站点结构 (2026-08-26 取证, 2026-11-26 复核):
+ * - 首页: 推荐区 .de-cu .normal-image1 (7 卡片) + 最近更新 .moi_cap_nhat ul li (20 条, 纯文字)
+ * - 分类/列表页: /{slug}/ 与 /{slug}/index_N.html 分页, 卡片 .home-truyendecu, 每页 20 卡
+ *   guoman hanman riman oumei gangtai latest release popular completed
+ * - 搜索: GET /e/search/index.php?keyboard={kw}&show=title,writer,byr&searchget=1
+ *   302 -> /e/search/result/?searchid=N
+ * - 详情: /novel{id}/, 标题 h3.title[itemprop=name] / h2.single_title,
+ *   封面 .info-holder img[itemprop=image] / og:image, 简介 .desc-text, 章节 #list-chapter,
+ *   章节分页 /novel{id}/?p=N (每页 50 章, 分页导航在 .pagination-chap / #pagination)
+ * - 章节: /novel{id}/chapter{N}.html, 图片为 img.comic_img 的 data-original,
+ *   阅读页 meta[name=referrer] 为 never (部分图床必须无 Referer)
+ * - 图片 CDN: img.dongman.la (改用 dmlimg.youjieke.host), t-nd2-1.6wm.top,
+ *   c-nd3-1.6wm.top, f2-img.534zm.com, img.guazicdn.com, images.dmzj.com 等
+ *
+ * 已知限制:
+ * - 长篇作品首次打开仍需抓取全部分页(最长约 20 秒), 之后走本地缓存;
+ * - g-mh.online / 6wm.top 等图床偶发 TLS/传输很慢, 属外部 CDN 网络层问题;
+ * - 搜索频率限制(Cookie zmauylastsearchtime), 频繁搜索可能被临时拦截.
  */
 
 class Ffppt extends ComicSource {
     name = "飞翔漫画";
     key = "ffppt";
-    version = "1.0.7";
+    version = "1.1.1";
     minAppVersion = "1.0.0";
     url = "https://cdn.jsdelivr.net/gh/LX7kM9/venera-configs@main/ffppt.js";
 
@@ -22,6 +63,75 @@ class Ffppt extends ComicSource {
     UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
     PLACEHOLDER_COVER = "https://ffppt.com/favicon.ico?venera-no-cover=1";
     NO_COVER_PNG = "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";
+
+    // 单次请求超时: 网络差时快速失败并重试, 而不是无限等待.
+    REQUEST_TIMEOUT = 15000;
+    // 目录分页并发数: 站点单页约 0.7-1.5 秒, 10 路并发可把 79 页压到 8-10 秒.
+    PAGE_CONCURRENCY = 10;
+    // 完整目录缓存, 最多保留的漫画数.
+    DIR_CACHE_KEY = "ffpptDirectoryV2";
+    DIR_CACHE_LIMIT = 6;
+    // 封面缓存(供首页最近更新复用).
+    COVER_CACHE_KEY = "ffpptCoverCacheV4";
+    COVER_CACHE_LIMIT = 400;
+    // 首页后台补封面的状态(不阻塞首页).
+    coverPrefetching = false;
+    lastCoverPrefetch = 0;
+
+    /* ======================= 基础工具 ======================= */
+
+    delay(ms) {
+        return new Promise(resolve => setTimeout(resolve, ms));
+    }
+
+    /** 给 Promise 加超时; 注意 Venera 没有 clearTimeout, 用标志位防止二次 settle. */
+    withTimeout(promise, ms, message) {
+        return new Promise((resolve, reject) => {
+            let done = false;
+            setTimeout(() => {
+                if (done) return;
+                done = true;
+                reject(new Error(message));
+            }, ms);
+            Promise.resolve(promise).then(value => {
+                if (done) return;
+                done = true;
+                resolve(value);
+            }, error => {
+                if (done) return;
+                done = true;
+                reject(error);
+            });
+        });
+    }
+
+    /** 把底层网络异常转成可读的中文提示. */
+    friendlyError(action, error) {
+        const text = String(error && error.message ? error.message : (error || ""));
+        if (text.indexOf("超时") >= 0 || /timeout/i.test(text)) {
+            return new Error(action + "超时，请检查网络或代理后重试");
+        }
+        return new Error(action + "网络连接失败，请检查网络或代理后重试");
+    }
+
+    /** GET 文本页面, 带超时和友好错误. */
+    async getText(url, headers, action) {
+        let request = null;
+        try {
+            request = Network.get(url, headers);
+            return await this.withTimeout(request, this.REQUEST_TIMEOUT, action + "超时");
+        } catch (error) {
+            console.log("ffppt " + action + " 失败: " + error);
+            throw this.friendlyError(action, error);
+        }
+    }
+
+    /** 构造请求头 */
+    _headers(referer) {
+        const h = { "User-Agent": this.UA };
+        if (referer) h["Referer"] = referer;
+        return h;
+    }
 
     /** 图片的懒加载地址优先于占位src；仅返回可请求的HTTP地址。 */
     imageCover(img) {
@@ -51,125 +161,80 @@ class Ffppt extends ComicSource {
         return this.imageCover({ attributes: { src: og.attributes.content } });
     }
 
-    /** 复用已浏览的图文列表和详情封面，供首页文字更新使用。 */
-    mergeCoverCache(comics, verified = false) {
-        const now = Date.now();
-        const stored = this.loadData("ffpptCoverCacheV2");
-        const cache = stored && typeof stored === "object" && !Array.isArray(stored) ? stored : {};
-        for (const { id, cover } of comics) {
-            if (!this.isRealCover(cover)) continue;
-            const previous = cache[id];
-            if (!verified && previous?.verified && previous.expiresAt > now) continue;
-            cache[id] = { cover, verified, expiresAt: now + 3 * 60 * 60 * 1000 };
+    /* ======================= 封面缓存 ======================= */
+
+    coverCache() {
+        const cache = this.loadData(this.COVER_CACHE_KEY);
+        return cache && typeof cache === "object" && !Array.isArray(cache) ? cache : {};
+    }
+
+    /** 批量记住封面, 供首页/列表页复用. pairs: [[id, cover], ...] */
+    rememberCovers(pairs) {
+        const cache = this.coverCache();
+        let changed = false;
+        for (const [id, cover] of pairs) {
+            if (!id || !this.isRealCover(cover)) continue;
+            const key = this.coverKey(cover);
+            const old = cache[id];
+            if (old && old.cover === key) continue;
+            cache[id] = { cover: key, t: Date.now() };
+            changed = true;
         }
+        if (!changed) return;
+        const ids = Object.keys(cache).sort((a, b) => (cache[b].t || 0) - (cache[a].t || 0));
         const limited = {};
-        Object.keys(cache).filter(id => cache[id] && cache[id].expiresAt > now && this.isRealCover(cache[id].cover))
-            .sort((a, b) => cache[b].expiresAt - cache[a].expiresAt).slice(0, 400)
-            .forEach(id => { limited[id] = cache[id]; });
-        if (comics.length) this.saveData("ffpptCoverCacheV2", limited);
-        return limited;
+        for (const id of ids.slice(0, this.COVER_CACHE_LIMIT)) limited[id] = cache[id];
+        this.saveData(this.COVER_CACHE_KEY, limited);
     }
 
-    latestCoversRequest = null;
-    pendingCovers = new Map();
-
-    loadLatestCovers() {
-        if (!this.latestCoversRequest) {
-            this.latestCoversRequest = this.loadListPage("latest", 1)
-                .then(result => result.comics)
-                .catch(() => [])
-                .finally(() => { this.latestCoversRequest = null; });
-        }
-        return this.latestCoversRequest;
+    cachedCover(id) {
+        const item = this.coverCache()[id];
+        return item && this.isRealCover(item.cover) ? item.cover : "";
     }
 
-    async isAvailableCover(url, method) {
-        const headers = this.onThumbnailLoad(url).headers;
-        if (method === "GET") headers.Range = "bytes=0-1023";
-        try {
-            const response = await Network.sendRequest(method, url, headers);
-            const contentType = Object.entries(response.headers || {})
-                .find(([key]) => key.toLowerCase() === "content-type")?.[1];
-            return (response.status === 200 || response.status === 206) && /^image\//i.test(String(contentType));
-        } catch (_) {
-            return false;
-        }
-    }
-
-    async findLatestCover(id, episode, knownCover) {
-        let cover = knownCover;
-        if (!cover) {
-            try {
-                const response = await Network.get(this.HOST + "/novel" + id + "/", this._headers(this.HOST + "/"));
-                if (response.status === 200) {
-                    const doc = new HtmlDocument(response.body);
-                    try { cover = this.detailCover(doc); }
-                    finally { doc.dispose(); }
+    /**
+     * 首页"最近更新"是纯文字流, 站点列表页不含这些新作品的封面.
+     * 这里在首页返回后, 用低并发在后台补几张详情页封面写进缓存,
+     * 下次打开首页就能显示; 不阻塞首页, 也不会成批轰炸站点.
+     */
+    prefetchCovers(comics) {
+        if (this.coverPrefetching) return;
+        if (Date.now() - this.lastCoverPrefetch < 5 * 60 * 1000) return;
+        const targets = comics.filter(c => c && !this.cachedCover(c.id)).slice(0, 8);
+        if (!targets.length) return;
+        this.coverPrefetching = true;
+        this.lastCoverPrefetch = Date.now();
+        let next = 0;
+        const found = [];
+        const worker = async () => {
+            while (next < targets.length) {
+                const comic = targets[next++];
+                try {
+                    const res = await this.getText(
+                        this.HOST + "/novel" + comic.id + "/",
+                        this._headers(this.HOST + "/"),
+                        "封面"
+                    );
+                    if (res.status !== 200) continue;
+                    const doc = new HtmlDocument(res.body);
+                    try {
+                        const cover = this.detailCover(doc);
+                        if (cover) found.push([comic.id, cover]);
+                    } finally {
+                        doc.dispose();
+                    }
+                } catch (_) {
+                    // 后台补封面失败无需打扰用户.
                 }
-            } catch (_) {
-                // The public chapter can still supply a preview.
             }
-        }
-        if (cover) {
-            const candidate = this.readerImageUrl(cover);
-            if (await this.isAvailableCover(candidate, "HEAD")) return candidate;
-        }
-        if (episode === null) return "";
-        const { images } = await this.loadChapterImages(id, episode);
-        for (const preview of images.slice(0, 2)) {
-            if (await this.isAvailableCover(preview, "GET")) return preview;
-        }
-        return "";
-    }
-
-    loadCover(id, episode) {
-        if (this.pendingCovers.has(id)) return this.pendingCovers.get(id);
-        if (this.pendingCovers.size >= 4) return Promise.resolve();
-        const entry = this.mergeCoverCache([])[id];
-        const request = this.findLatestCover(id, episode, entry?.cover)
-            .then(cover => { if (cover) this.mergeCoverCache([{ id, cover }], true); })
-            .catch(() => {})
-            .finally(() => this.pendingCovers.delete(id));
-        this.pendingCovers.set(id, request);
-        return request;
-    }
-
-    async applyLatestCovers(latest, recommend, coverList) {
-        this.mergeCoverCache(recommend);
-        const resolveCovers = async (items, concurrency) => {
-            let next = 0;
-            const worker = async () => {
-                while (next < items.length) {
-                    const { comic, episode } = items[next++];
-                    if (!this.mergeCoverCache([])[comic.id]?.verified) await this.loadCover(comic.id, episode);
-                }
-            };
-            await Promise.all(Array.from({ length: concurrency }, worker));
         };
-        const first = resolveCovers(latest.slice(0, 8), 4);
-        const rest = latest.slice(8);
-        if (rest.length) {
-            first.then(() => resolveCovers(rest, 2)).catch(() => {
-                // Refreshing the homepage gives pending covers another chance.
-            });
-        }
-        await Promise.race([
-            Promise.all([coverList, first]),
-            new Promise(resolve => setTimeout(resolve, 4500)),
-        ]);
-        const covers = this.mergeCoverCache([]);
-        for (const { comic } of latest) {
-            const item = covers[comic.id];
-            if (item?.verified) comic.cover = item.cover;
-        }
+        Promise.all(Array.from({ length: 2 }, () => worker())).then(() => {
+            // 一次性写盘, 避免每补一张封面就把源数据重写一遍.
+            if (found.length) this.rememberCovers(found);
+        }).finally(() => { this.coverPrefetching = false; });
     }
 
-    /** 构造请求头 */
-    _headers(referer) {
-        const h = { "User-Agent": this.UA };
-        if (referer) h["Referer"] = referer;
-        return h;
-    }
+    /* ======================= 编号 / 链接 ======================= */
 
     /** 从 /novel{id}/ 或完整URL中提取漫画ID */
     comicIdFromHref(href) {
@@ -206,6 +271,16 @@ class Ffppt extends ComicSource {
         return null;
     }
 
+    /** 从外部链接解析漫画ID: /novel27073/ 或 /novel27073/chapterN.html */
+    comicIdFromLink(url) {
+        const text = String(url || "").trim();
+        if (!text) return null;
+        const m = text.match(/(?:https?:\/\/)?(?:www\.|m\.)?ffppt\.com\/novel(\d+)(?:[/?#]|$)/i);
+        if (m) return m[1];
+        const n = text.match(/^novel(\d+)$/i);
+        return n ? n[1] : null;
+    }
+
     /** 补全相对URL */
     absoluteUrl(url) {
         if (!url) return "";
@@ -215,6 +290,8 @@ class Ffppt extends ComicSource {
         if (s.indexOf("/") === 0) return this.HOST + s;
         return this.HOST + "/" + s;
     }
+
+    /* ======================= 列表解析 ======================= */
 
     /** 解析列表卡片 (分类页/搜索页/最新更新页同构, 均为 .home-truyendecu) */
     parseListCard(card) {
@@ -268,13 +345,12 @@ class Ffppt extends ComicSource {
             id: id,
             title: title,
             subTitle: subParts.join(" · "),
-            cover: cover,
+            cover: this.coverKey(cover),
             description: "",
             tags: []
         });
     }
 
-    /** 解析列表页全部卡片 */
     parseListCards(doc) {
         const comics = [];
         const cards = doc.querySelectorAll(".home-truyendecu");
@@ -323,7 +399,7 @@ class Ffppt extends ComicSource {
             id: id,
             title: title,
             subTitle: subParts.join(" · "),
-            cover: cover,
+            cover: this.coverKey(cover),
             description: "",
             tags: []
         });
@@ -339,10 +415,9 @@ class Ffppt extends ComicSource {
         const title = a.text.trim();
         if (!title) return null;
 
-        let sub = "";
+        const parts = [];
         const cate = li.querySelector(".update_cate");
         const chapA = li.querySelector(".update_chap a");
-        const parts = [];
         if (cate) {
             const t = cate.text.trim();
             if (t) parts.push(t);
@@ -354,12 +429,11 @@ class Ffppt extends ComicSource {
             if (idx >= 0) t = t.substring(idx + 3).trim();
             if (t) parts.push(t);
         }
-        sub = parts.join(" · ");
 
         const comic = new Comic({
             id: id,
             title: title,
-            subTitle: sub,
+            subTitle: parts.join(" · "),
             cover: this.PLACEHOLDER_COVER,
             description: "",
             tags: []
@@ -383,6 +457,8 @@ class Ffppt extends ComicSource {
         return max > 0 ? max : current;
     }
 
+    /* ======================= 首页 ======================= */
+
     explore = [
         {
             title: "飞翔漫画",
@@ -391,12 +467,12 @@ class Ffppt extends ComicSource {
                 const parts = [];
                 let doc = null;
                 try {
-                    const home = Network.get(this.HOST + "/", Object.assign(
-                        this._headers(this.HOST + "/"), { "cache-time": "no" }
-                    ));
-                    const coverList = this.loadLatestCovers();
-                    const res = await home;
-                    if (res.status !== 200) return parts;
+                    const res = await this.getText(
+                        this.HOST + "/",
+                        Object.assign(this._headers(this.HOST + "/"), { "cache-time": "no" }),
+                        "首页"
+                    );
+                    if (res.status !== 200) throw new Error("首页返回 HTTP " + res.status);
                     doc = new HtmlDocument(res.body);
 
                     const recommend = [];
@@ -409,6 +485,7 @@ class Ffppt extends ComicSource {
                         }
                     }
                     if (recommend.length > 0) {
+                        this.rememberCovers(recommend.map(c => [c.id, c.cover]));
                         parts.push({ title: "推荐漫画", comics: recommend, viewMore: "热门排行" });
                     }
 
@@ -417,16 +494,22 @@ class Ffppt extends ComicSource {
                     if (moiUl) {
                         const lis = moiUl.querySelectorAll("li");
                         for (let i = 0; i < lis.length; i++) {
-                            const c = this.parseLatestItem(lis[i]);
-                            if (c) latest.push(c);
+                            const item = this.parseLatestItem(lis[i]);
+                            if (item) latest.push(item);
                         }
                     }
                     if (latest.length > 0) {
-                        await this.applyLatestCovers(latest, recommend, coverList);
-                        parts.push({ title: "最近更新", comics: latest.map(({ comic }) => comic), viewMore: "最新更新" });
+                        for (const { comic } of latest) {
+                            const cover = this.cachedCover(comic.id);
+                            if (cover) comic.cover = cover;
+                        }
+                        parts.push({ title: "最近更新", comics: latest.map(item => item.comic), viewMore: "最新更新" });
+                        // 首页先返回, 1.5 秒后再慢慢补封面.
+                        setTimeout(() => this.prefetchCovers(latest.map(item => item.comic)), 1500);
                     }
                 } catch (e) {
-                    console.log("explore error: " + e);
+                    console.log("ffppt explore error: " + e);
+                    throw e;
                 } finally {
                     if (doc) doc.dispose();
                 }
@@ -466,30 +549,26 @@ class Ffppt extends ComicSource {
     async loadListPage(slug, page) {
         if (!slug || page < 1) return { comics: [], maxPage: 1 };
         const p = parseInt(page, 10) || 1;
-        let url;
-        if (p <= 1) {
-            url = this.HOST + "/" + slug + "/";
-        } else {
-            url = this.HOST + "/" + slug + "/index_" + p + ".html";
-        }
-        let doc = null;
+        const url = p <= 1
+            ? this.HOST + "/" + slug + "/"
+            : this.HOST + "/" + slug + "/index_" + p + ".html";
+        const res = await this.getText(
+            url,
+            Object.assign(this._headers(this.HOST + "/" + slug + "/"), { "cache-time": "no" }),
+            "列表页"
+        );
+        if (res.status !== 200) throw new Error("列表页返回 HTTP " + res.status);
+        const doc = new HtmlDocument(res.body);
         try {
-            const res = await Network.get(url, {
-                ...this._headers(this.HOST + "/" + slug + "/"), "cache-time": "no",
-            });
-            if (res.status !== 200) return { comics: [], maxPage: p };
-            doc = new HtmlDocument(res.body);
             const comics = this.parseListCards(doc);
-            this.mergeCoverCache(comics);
-            const maxPage = this.parseMaxPage(doc, p);
-            return { comics: comics, maxPage: maxPage };
-        } catch (e) {
-            console.log("loadListPage error: " + e);
-            return { comics: [], maxPage: p };
+            this.rememberCovers(comics.map(c => [c.id, c.cover]));
+            return { comics: comics, maxPage: this.parseMaxPage(doc, p) };
         } finally {
-            if (doc) doc.dispose();
+            doc.dispose();
         }
     }
+
+    /* ======================= 搜索 ======================= */
 
     search = {
         load: async (keyword, options, page) => {
@@ -497,21 +576,18 @@ class Ffppt extends ComicSource {
             if (!kw || page > 1) return { comics: [], maxPage: 1 };
             const url = this.HOST + "/e/search/index.php?keyboard=" + encodeURIComponent(kw)
                 + "&show=title,writer,byr&searchget=1";
-            let doc = null;
+            const res = await this.getText(url, this._headers(this.HOST + "/"), "搜索");
+            if (res.status !== 200) throw new Error("搜索返回 HTTP " + res.status);
+            const doc = new HtmlDocument(res.body);
             try {
-                const res = await Network.get(url, this._headers(this.HOST + "/"));
-                if (res.status !== 200) return { comics: [], maxPage: 1 };
-                doc = new HtmlDocument(res.body);
-                const comics = this.parseListCards(doc);
-                return { comics: comics, maxPage: 1 };
-            } catch (e) {
-                console.log("search error: " + e);
-                return { comics: [], maxPage: 1 };
+                return { comics: this.parseListCards(doc), maxPage: 1 };
             } finally {
-                if (doc) doc.dispose();
+                doc.dispose();
             }
         }
     };
+
+    /* ======================= 详情 / 章节 ======================= */
 
     comic = {
         loadInfo: async (id) => {
@@ -522,25 +598,12 @@ class Ffppt extends ComicSource {
         },
         onImageLoad: (url, comicId, epId) => this.onImageLoad(url, comicId, epId),
         onThumbnailLoad: (url) => this.onThumbnailLoad(url),
-
-        /** 外部链接解析跳转：支持漫画页和章节页。 */
+        // 链接解析: 在浏览器/分享里打开飞翔漫画作品页时直接跳到本 App.
         link: {
-            domains: ["ffppt.com", "www.ffppt.com"],
-            linkToId: (url) => {
-                const text = String(url || "");
-                const chapterMatch = text.match(/\/novel(\d+)\/chapter(\d+)\.html/i);
-                if (chapterMatch) {
-                    return chapterMatch[1] + "|" + chapterMatch[2];
-                }
-                const comicMatch = text.match(/\/novel(\d+)(?:\/|$|\?|#)/i);
-                if (comicMatch) {
-                    return comicMatch[1];
-                }
-                return null;
-            }
+            domains: ["ffppt.com", "www.ffppt.com", "m.ffppt.com"],
+            linkToId: (url) => this.comicIdFromLink(url)
         },
-
-        idMatch: "^\\d+$"
+        idMatch: "^(?:novel)?\\d+$"
     };
 
     /** 目录必须重新取站点内容，避免更新后仍显示旧目录。 */
@@ -550,23 +613,44 @@ class Ffppt extends ComicSource {
         });
     }
 
+    /* ---------- 目录缓存 ---------- */
+
+    loadDirCache() {
+        const cache = this.loadData(this.DIR_CACHE_KEY);
+        return cache && typeof cache === "object" && !Array.isArray(cache) ? cache : {};
+    }
+
+    saveDirCache(cache) {
+        const ids = Object.keys(cache).sort((a, b) => (cache[b].updatedAt || 0) - (cache[a].updatedAt || 0));
+        const limited = {};
+        for (const id of ids.slice(0, this.DIR_CACHE_LIMIT)) limited[id] = cache[id];
+        this.saveData(this.DIR_CACHE_KEY, limited);
+        return limited;
+    }
+
+    /* ---------- 目录解析 ---------- */
+
     /** 只解析本作品的目录和分页，排除推荐作品中的章节链接。 */
-    parseChapterPage(doc, comicId, page) {
+    parseChapterPage(doc, comicId, page, allowEmpty) {
         const list = doc.querySelector("#list-chapter");
-        if (!list) throw new Error("章节目录第" + page + "页缺失，请重试");
-        const chapters = new Map();
-        const links = list.querySelectorAll("a[href*='chapter']");
-        for (const link of links) {
-            const href = (link.attributes.href || "").replace(/^https?:\/\/ffppt\.com/i, "");
-            const match = href.match(/^\/novel(\d+)\/chapter(\d+)\.html(?:[?#].*)?$/);
-            const relative = href.match(/^chapter(\d+)\.html(?:[?#].*)?$/);
-            const id = match && match[1] === comicId ? match[2] : (relative ? relative[1] : null);
-            if (id === null) continue;
-            const text = link.querySelector(".chapter-text");
-            const title = (text ? text.text : (link.attributes.title || link.text || "")).trim();
-            if (!chapters.has(id)) chapters.set(id, title || ("章节" + id));
+        const chapters = [];
+        if (list) {
+            const seen = new Set();
+            for (const link of list.querySelectorAll("a[href*='chapter']")) {
+                let href = (link.attributes.href || "").trim();
+                href = href.replace(/^https?:\/\/(?:www\.|m\.)?ffppt\.com/i, "");
+                href = href.replace(/^\/\/(?:www\.|m\.)?ffppt\.com/i, "");
+                const match = href.match(/^\/novel(\d+)\/chapter(\d+)\.html(?:[?#].*)?$/);
+                const relative = href.match(/^chapter(\d+)\.html(?:[?#].*)?$/);
+                const id = match && match[1] === comicId ? match[2] : (relative ? relative[1] : null);
+                if (id === null || seen.has(id)) continue;
+                seen.add(id);
+                const text = link.querySelector(".chapter-text");
+                const title = (text ? text.text : (link.attributes.title || link.text || "")).trim();
+                chapters.push([id, title || ("章节" + id)]);
+            }
         }
-        if (!chapters.size) throw new Error("章节目录第" + page + "页为空，请重试");
+        if (!chapters.length && !allowEmpty) throw new Error("章节目录第" + page + "页为空，请重试");
 
         const pager = doc.querySelector(".pagination-chap") || doc.querySelector("#pagination");
         let maxPage = page;
@@ -578,8 +662,8 @@ class Ffppt extends ComicSource {
                 }
             }
             for (const link of pager.querySelectorAll("a[href]")) {
-                const href = (link.attributes.href || "").replace(/^https?:\/\/ffppt\.com/i, "");
-                if (href.indexOf("/novel" + comicId + "/?") !== 0) continue;
+                const href = (link.attributes.href || "").replace(/^https?:\/\/(?:www\.|m\.)?ffppt\.com/i, "");
+                if (href.indexOf("/novel" + comicId + "/") !== 0) continue;
                 const match = href.match(/[?&]p=(\d+)(?:[&#]|$)/);
                 const number = match ? Number(match[1]) : 0;
                 if (Number.isSafeInteger(number) && number > maxPage) maxPage = number;
@@ -588,44 +672,139 @@ class Ffppt extends ComicSource {
         return { chapters: chapters, maxPage: maxPage };
     }
 
-    /** 按页序合并；任意页失败都不把部分目录作为完整目录返回。 */
-    async loadAllChapters(comicId, firstDoc) {
-        const first = this.parseChapterPage(firstDoc, comicId, 1);
-        const chapters = first.chapters;
-        let maxPage = first.maxPage;
-        let next = 2;
-        let failure;
-        const parsedPages = new Map();
+    async fetchDirectoryPage(comicId, page) {
+        const url = this.HOST + "/novel" + comicId + "/" + (page > 1 ? "?p=" + page : "");
+        const res = await this.getText(url, this.directoryHeaders(comicId), "章节目录第" + page + "页");
+        if (res.status !== 200) throw new Error("章节目录第" + page + "页返回 HTTP " + res.status);
+        const doc = new HtmlDocument(res.body);
+        try {
+            return this.parseChapterPage(doc, comicId, page, false);
+        } finally {
+            doc.dispose();
+        }
+    }
+
+    /**
+     * 并发抓取缺失的目录页:
+     * - 单页失败会重试一次;
+     * - 仍失败但有旧缓存时用旧缓存兜底, 不拖垮整章目录;
+     * - 无缓存可兜底时立即停止派发新任务并抛出, 避免网络断开时等待大量超时.
+     */
+    async fetchDirectoryPages(comicId, pages, cachedPages, store) {
+        let next = 0;
+        let fatal = null;
         const worker = async () => {
-            while (!failure && next <= maxPage) {
-                const page = next++;
-                try {
-                    const res = await Network.get(
-                        this.HOST + "/novel" + comicId + "/?p=" + page,
-                        this.directoryHeaders(comicId)
-                    );
-                    if (res.status !== 200) throw new Error("HTTP " + res.status);
-                    const doc = new HtmlDocument(res.body);
+            while (!fatal) {
+                const index = next++;
+                if (index >= pages.length) return;
+                const page = pages[index];
+                let parsed = null;
+                let error = null;
+                for (let attempt = 0; attempt < 2 && !parsed; attempt++) {
                     try {
-                        const parsed = this.parseChapterPage(doc, comicId, page);
-                        parsedPages.set(page, parsed.chapters);
-                        maxPage = Math.max(maxPage, parsed.maxPage);
-                    } finally {
-                        doc.dispose();
+                        parsed = await this.fetchDirectoryPage(comicId, page);
+                    } catch (e) {
+                        error = e;
+                        if (attempt === 0) await this.delay(400);
                     }
-                } catch (error) {
-                    failure ||= new Error("章节目录第" + page + "页加载失败，请重试：" + String(error));
+                }
+                if (parsed) {
+                    store[page] = parsed.chapters;
+                } else if (Array.isArray(cachedPages[page - 1]) && cachedPages[page - 1].length) {
+                    store[page] = cachedPages[page - 1];
+                } else {
+                    fatal = error || new Error("章节目录第" + page + "页加载失败，请重试");
                 }
             }
         };
-        await Promise.all(Array.from({ length: Math.min(4, maxPage - 1) }, worker));
-        if (failure) throw failure;
+        await Promise.all(Array.from(
+            { length: Math.min(this.PAGE_CONCURRENCY, pages.length) },
+            () => worker()
+        ));
+        if (fatal) throw fatal;
+    }
+
+    /**
+     * 取完整目录:
+     * - 页 1 用详情页(同一次请求既拿元数据又拿前 50 章);
+     * - 中间页命中缓存就不请求, 末页始终刷新以发现新章节;
+     * - 抓完后按页序合并, 写入本地缓存.
+     */
+    async loadDirectory(comicId, firstDoc) {
+        const first = this.parseChapterPage(firstDoc, comicId, 1, true);
+        const maxPage = Math.max(1, first.maxPage);
+        const cache = this.loadDirCache();
+        const cached = cache[comicId];
+        const cachedPages = cached && Array.isArray(cached.pages) ? cached.pages : [];
+
+        // 用 null 占位而不是稀疏数组, 方便保存成 JSON 并区分"缺页".
+        const pages = new Array(maxPage).fill(null);
+        pages[0] = first.chapters;
+        const missing = [];
+        // 页数没变时只需刷新末页; 页数变了(新增/删除章节)时末页和倒数第二页都可能变化,
+        // 两页都刷新, 避免"末页没满→新章节补进旧末页→旧末页缓存过期"的漏章.
+        const keepUntil = !cached ? 0 : (cached.maxPage === maxPage ? maxPage - 1 : maxPage - 2);
         for (let page = 2; page <= maxPage; page++) {
-            const before = chapters.size;
-            for (const [id, title] of parsedPages.get(page)) {
+            const hit = Array.isArray(cachedPages[page - 1]) && cachedPages[page - 1].length;
+            if (page <= keepUntil && hit) {
+                pages[page - 1] = cachedPages[page - 1];
+            } else {
+                missing.push(page);
+            }
+        }
+
+        let error = null;
+        // 目录内容没变化时不写盘, 避免每次打开都重写整份源数据.
+        let dirty = !cached || cached.maxPage !== maxPage;
+        if (missing.length) {
+            const store = {};
+            try {
+                await this.fetchDirectoryPages(comicId, missing, cachedPages, store);
+            } catch (e) {
+                error = e;
+            }
+            for (const page of missing) {
+                const fresh = Array.isArray(store[page]) ? store[page] : null;
+                const old = Array.isArray(cachedPages[page - 1]) ? cachedPages[page - 1] : null;
+                pages[page - 1] = fresh || old;
+                if (!dirty) {
+                    if (!old && fresh) dirty = true;
+                    else if (old && JSON.stringify(old) !== JSON.stringify(fresh)) dirty = true;
+                }
+            }
+        }
+
+        let complete = true;
+        for (let i = 0; i < maxPage; i++) {
+            if (!Array.isArray(pages[i])) { complete = false; break; }
+        }
+        if (!complete) {
+            if (maxPage > 1) {
+                cache[comicId] = { updatedAt: Date.now(), maxPage: maxPage, pages: pages };
+                this.saveDirCache(cache);
+            }
+            throw error || new Error("章节目录不完整，请检查网络后重试");
+        }
+
+        if (maxPage > 1) {
+            if (dirty) {
+                cache[comicId] = { updatedAt: Date.now(), maxPage: maxPage, pages: pages };
+                this.saveDirCache(cache);
+            } else if (cached) {
+                // 只在内存里更新访问时间, 不触发写盘.
+                cached.updatedAt = Date.now();
+            }
+        } else if (cached) {
+            // 单页作品不需要目录缓存.
+            delete cache[comicId];
+            this.saveDirCache(cache);
+        }
+
+        const chapters = new Map();
+        for (const pageChapters of pages) {
+            for (const [id, title] of pageChapters) {
                 if (!chapters.has(id)) chapters.set(id, title);
             }
-            if (chapters.size === before) throw new Error("章节目录第" + page + "页重复返回旧目录，请重试");
         }
         return chapters;
     }
@@ -633,21 +812,23 @@ class Ffppt extends ComicSource {
     /** 加载漫画详情和全部分页章节 */
     async loadComicInfo(id) {
         const comicId = this.normalizeComicId(id);
-        if (!comicId) throw "Invalid comic id";
+        if (!comicId) throw new Error("漫画编号无效");
 
-        const res = await Network.get(
+        const res = await this.getText(
             this.HOST + "/novel" + comicId + "/",
-            this.directoryHeaders(comicId)
+            this.directoryHeaders(comicId),
+            "漫画详情"
         );
-        if (res.status !== 200) throw "Comic not found";
+        if (res.status === 404) throw new Error("漫画不存在或已下架");
+        if (res.status !== 200) throw new Error("漫画详情返回 HTTP " + res.status);
 
-        const doc = new HtmlDocument(res.body);
+        const body = res.body;
+        if (body.indexOf("此信息不存在") >= 0 || body.indexOf("漫画不存在") >= 0 || body.indexOf("已被删除") >= 0) {
+            throw new Error("漫画不存在或已下架");
+        }
+
+        const doc = new HtmlDocument(body);
         try {
-            const body = res.body;
-            if (body.indexOf("漫画不存在") >= 0 || body.indexOf("已被删除") >= 0) {
-                throw "Comic not found";
-            }
-
             let title = "";
             const titleEl = doc.querySelector("h3.title[itemprop=name]");
             if (titleEl) title = titleEl.text.trim();
@@ -655,11 +836,15 @@ class Ffppt extends ComicSource {
                 const single = doc.querySelector("h2.single_title");
                 if (single) title = single.text.trim();
             }
+            if (!title) {
+                // 站点对不存在的作品返回 HTTP 200 的"信息提示"页, 这里兜底识别.
+                const ogTitle = doc.querySelector("meta[property='og:title']");
+                if (ogTitle) title = String(ogTitle.attributes.content || "").trim();
+            }
+            if (!title && !doc.querySelector("#list-chapter")) {
+                throw new Error("漫画不存在或已下架");
+            }
             if (!title) title = "novel" + comicId;
-
-            const knownCover = this.mergeCoverCache([])[comicId];
-            const cover = (knownCover?.verified && knownCover.cover) || this.detailCover(doc) || this.PLACEHOLDER_COVER;
-            this.mergeCoverCache([{ id: comicId, cover }]);
 
             let author = "";
             const authorEl = doc.querySelector(".info a[itemprop=author]");
@@ -690,7 +875,12 @@ class Ffppt extends ComicSource {
             if (genre) tags["分类"] = [genre];
             if (status) tags["状态"] = [status.split(/\s+/)[0]];
 
-            const chapters = await this.loadAllChapters(comicId, doc);
+            const chapters = await this.loadDirectory(comicId, doc);
+
+            // 直接使用详情页封面: 不再为了"验证"提交章节页/图片请求.
+            const originalCover = this.detailCover(doc);
+            const cover = originalCover ? this.coverKey(originalCover) : this.PLACEHOLDER_COVER;
+            if (originalCover) this.rememberCovers([[comicId, originalCover]]);
 
             return new ComicDetails({
                 title: title,
@@ -701,7 +891,6 @@ class Ffppt extends ComicSource {
                 chapters: chapters,
                 isFavorite: false,
                 subId: comicId,
-                thumbnails: cover ? [cover] : [],
                 recommend: [],
                 updateTime: status,
                 url: this.HOST + "/novel" + comicId + "/"
@@ -718,48 +907,79 @@ class Ffppt extends ComicSource {
         if (!cid || eid === null) throw new Error("飞翔漫画章节编号无效。");
 
         const url = this.HOST + "/novel" + cid + "/chapter" + eid + ".html";
-        const res = await Network.get(url, {
+        const res = await this.getText(url, {
             ...this._headers(this.HOST + "/novel" + cid + "/"), "cache-time": "no",
-        });
-        if (res.error) throw new Error("飞翔漫画阅读页连接失败，请重试。");
-        if (res.status !== 200) throw new Error("飞翔漫画阅读页返回 HTTP " + res.status);
+        }, "章节页面");
+        if (res.status !== 200) throw new Error("章节不存在或已下架 (HTTP " + res.status + ")");
         const doc = new HtmlDocument(res.body);
         try {
-            const images = new Set();
+            // The site's browser reader uses "never", the legacy spelling of "no-referrer".
+            const policy = doc.querySelector("meta[name='referrer']")?.attributes.content?.trim().toLowerCase();
+            const noReferrer = policy === "never" || policy === "no-referrer";
+            const images = [];
             for (const image of doc.querySelectorAll("img.comic_img")) {
                 const src = image.attributes["data-original"] || image.attributes["data-src"] || image.attributes.src || "";
                 const value = src.trim();
-                if (/^(?:https?:)?\/\//i.test(value)) images.add(this.readerImageUrl(this.absoluteUrl(value)));
+                if (/^(?:(?:https?:)?\/\/|\/)/i.test(value)) {
+                    const address = this.readerImageUrl(this.absoluteUrl(value)).split("#", 1)[0];
+                    images.push(address + (noReferrer ? "#ffppt-108-nr" : "#ffppt-108"));
+                }
             }
-            if (!images.size) throw new Error("飞翔漫画原站未返回此章的图片清单。");
-            return { images: [...images] };
+            if (!images.length) {
+                if (res.body.indexOf("此信息不存在") >= 0) throw new Error("章节不存在或已下架");
+                throw new Error("飞翔漫画原站未返回此章的图片清单。");
+            }
+            return { images };
         } finally {
             doc.dispose();
         }
     }
 
     readerImageUrl(url) {
+        let s = String(url || "");
         // img.dongman.la publishes this CDN hostname as its CNAME.
-        return url.replace(/^https?:\/\/img\.dongman\.la(?=\/)/i, "https://dmlimg.youjieke.host");
+        s = s.replace(/^https?:\/\/img\.dongman\.la(?=\/)/i, "https://dmlimg.youjieke.host");
+        // 折叠 host 后的重复斜杠, 避免图床 301 跳转.
+        return s.replace(/^(https?:\/\/[^/]+)\/{2,}/i, "$1/");
+    }
+
+    coverKey(url) {
+        if (url === this.PLACEHOLDER_COVER || /#ffppt-108(?:-nr)?$/.test(url)) return url;
+        return this.readerImageUrl(url.split("#", 1)[0]) + "#ffppt-108";
+    }
+
+    isReadingNotice(bytes) {
+        // The image server can return this WebP with HTTP 200 for multiple distinct addresses.
+        if (bytes?.byteLength !== 9814) return false;
+        const digest = new Uint8Array(Convert.sha256(new Uint8Array(bytes).buffer));
+        const hex = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
+        return hex === "4080ca5057dbf7f865082aec81e5e718045ff996dadd9c0021df31dcad418254";
     }
 
     onImageLoad(url, comicId, epId) {
         const cid = this.normalizeComicId(comicId);
         const eid = this.normalizeEpId(epId);
         const referer = cid && eid !== null ? this.HOST + "/novel" + cid + "/chapter" + eid + ".html" : this.HOST + "/";
-        // The public reader declares <meta name="referrer" content="never">.
-        const isGuaziImage = /^https?:\/\/img\.guazicdn\.com\//i.test(url);
-        const headers = this._headers(isGuaziImage ? null : referer);
+        const address = this.readerImageUrl(url.split("#", 1)[0]);
+        const noReferrer = url.endsWith("#ffppt-108-nr") || /^https?:\/\/img\.guazicdn\.com\//i.test(address);
+        const headers = this._headers(noReferrer ? null : referer);
         headers.Accept = "image/avif,image/webp,image/*,*/*;q=0.8";
-        return { url: this.readerImageUrl(url), headers };
+        const request = { url: address, headers, onResponse: bytes => {
+            if (this.isReadingNotice(bytes)) throw new Error("图床返回了阅读提示，请在飞翔漫画原站打开本章。");
+            return bytes;
+        } };
+        return { ...request, onLoadFailed: () => request };
     }
 
     onThumbnailLoad(url) {
-        const address = this.readerImageUrl(url);
-        const headers = this._headers(/^https:\/\/img\.guazicdn\.com\//i.test(address) ? null : this.HOST + "/");
+        const address = this.readerImageUrl(url.split("#", 1)[0]);
+        const noReferrer = url.endsWith("#ffppt-108-nr") || /^https?:\/\/img\.guazicdn\.com\//i.test(address);
+        const headers = this._headers(noReferrer ? null : this.HOST + "/");
         if (url === this.PLACEHOLDER_COVER) {
             return { headers, onResponse: () => Convert.decodeBase64(this.NO_COVER_PNG) };
         }
-        return { url: address, headers };
+        return { url: address, headers, onResponse: bytes =>
+            this.isReadingNotice(bytes) ? Convert.decodeBase64(this.NO_COVER_PNG) : bytes
+        };
     }
 }
