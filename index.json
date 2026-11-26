@@ -38,7 +38,7 @@
         "name": "腾讯动漫（正版）",
         "fileName": "qq_comic_official.js",
         "key": "qq_comic_official",
-        "version": "2.0.0",
+        "version": "2.1.0",
         "description": "非个人自制，支持账号登录，增加漫画详情页链接复制，支持链接解析跳转"
     },
     {

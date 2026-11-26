@@ -1,7 +1,7 @@
 class TencentComicOfficial extends ComicSource {
     name = "腾讯动漫（正版）"
     key = "qq_comic_official"
-    version = "2.0.0"   // 合并 tencent_comics.js 的账号/收藏/分页探测/nonce 解析器
+    version = "2.1.0"   // 合并 tencent_comics.js 的账号/收藏/分页探测/nonce 解析器；登录改为电脑版二维码扫码
     minAppVersion = "1.6.0"
     url = "https://cdn.jsdelivr.net/gh/LX7kM9/venera-configs@main/qq_comic_offcial.js"
 
@@ -625,6 +625,46 @@ class TencentComicOfficial extends ComicSource {
         );
     }
 
+    // ==================== 电脑版（扫码）登录 ====================
+    // ac.qq.com 对手机 UA 一律 302 到 m.ac.qq.com，所以手机 WebView 里打不开电脑版登录页；
+    // 而 graph.qq.com/oauth2.0/authorize 下发给手机 UA 的是 style=35 的“一键登录”（要拉起本机 QQ App），同样不可用。
+    // 因此这里直接打开 QQ 互联的电脑版登录对话框 show?which=Login（图一那个布局）：
+    //   1. 左边 iframe 用 style=33 的 xlogin 渲染“快捷登录 / 使用QQ手机版扫码登录”的二维码，右边是授权项；
+    //   2. 用另一台设备的 QQ App 扫码并在手机上确认授权后，页面用 code 跳回 m.ac.qq.com/loginSuccess.html；
+    //   3. loginSuccess.html 用 code 换取登录态，写入 .qq.com / .ac.qq.com Cookie，再跳回本源标记地址；
+    //   4. 本源在标记地址上确认 Cookie 已写入，并立刻校验一次账号。
+    qqConnectAppId = "101483258"
+    loginSuccessMarker = "venera_login_success=1"
+
+    desktopLoginBackUrl() {
+        return this.baseUrl + "/?" + this.loginSuccessMarker;
+    }
+
+    desktopLoginUrl() {
+        const backUrl = this.desktopLoginBackUrl();
+        const redirectUri = this.baseUrl + "/loginSuccess.html?back_url=" + encodeURIComponent(backUrl);
+        return "https://graph.qq.com/oauth2.0/show?which=Login&display=pc" +
+            "&response_type=code&client_id=" + this.qqConnectAppId +
+            "&redirect_uri=" + encodeURIComponent(redirectUri);
+    }
+
+    async verifyScanLogin() {
+        try {
+            const data = await this.getComicUserInfo(this.accountProbeComicId, false);
+            const nickname = String(data.nick || data.nickname || data.nick_name || data.qq_nick || "").trim();
+            let message = nickname ? "扫码登录成功：" + nickname : "扫码登录成功";
+            try {
+                const entries = await this.getUserCollection();
+                message += "；云收藏 " + (Array.isArray(entries) ? entries.length : 0) + " 部可同步";
+            } catch (error) {
+                message += "；云收藏读取失败：" + error;
+            }
+            UI.showMessage(message);
+        } catch (error) {
+            UI.showMessage("扫码流程已返回，但登录态校验失败：" + error + "。请回到源设置点“检查”再确认一次");
+        }
+    }
+
     // ==================== 设置 ====================
     settings = {
         tencent_account_status: {
@@ -717,14 +757,25 @@ class TencentComicOfficial extends ComicSource {
 
     // ==================== 账号 ====================
     account = {
+        // 电脑版网页扫码登录：直接打开腾讯互联的电脑版二维码授权页，
+        // 用另一台设备的 QQ App 扫码即可，不需要在本机跳转 QQ/微信 App。
         loginWithWebview: {
-            url: "https://m.ac.qq.com/Home/login?ret_url=https%3A%2F%2Fm.ac.qq.com%2F%3Fvenera_login_success%3D1",
-            checkStatus: (url) => String(url || "") === "https://m.ac.qq.com/?venera_login_success=1",
-            onLoginSuccess: () => UI.showMessage("网页登录已返回腾讯动漫；请在“账号”一项点“检查”确认 Cookie 是否生效"),
+            url: this.desktopLoginUrl(),
+            checkStatus: (url) => {
+                const value = String(url || "");
+                // 授权页中转链接里也带 back_url（已编码），这里只认真正跳回来的标记地址
+                if (!value || value.indexOf("/loginSuccess.html") !== -1) return false;
+                return value.indexOf(this.loginSuccessMarker) !== -1;
+            },
+            onLoginSuccess: () => this.verifyScanLogin(),
         },
         logout: () => {
-            Network.deleteCookies("https://m.ac.qq.com");
-            Network.deleteCookies("https://ac.qq.com");
+            for (const target of ["https://m.ac.qq.com", "https://ac.qq.com", "https://graph.qq.com"]) {
+                try {
+                    Network.deleteCookies(target);
+                } catch (error) {
+                }
+            }
             try {
                 if (typeof this.deleteData === "function") this.deleteData("_localStorage");
             } catch (error) {
