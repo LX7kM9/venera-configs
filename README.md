@@ -12,11 +12,15 @@ Some comic sources, such as Bilibili Comics, use the AVIF image format, which so
 
 部分漫画源，比如说哔哩漫画，它的图片格式是avif格式的，有的venera阅读器读不了，所以需要根据以下教程去安装对应的软件来支持阅读avif格式的图片。
 
-https://github.com/LX7kM9/venera-configs/blob/main/bilimanga-avif-tutorial-zh.md
+中文教程：https://github.com/LX7kM9/venera-configs/blob/main/bilimanga-avif-tutorial-zh.md
 
-https://github.com/LX7kM9/venera-configs/blob/main/bilimanga-avif-tutorial-en.md
+English Tutorial:https://github.com/LX7kM9/venera-configs/blob/main/bilimanga-avif-tutorial-en.md
 
 avif reader plugin download/avif阅读插件下载：https://github.com/LX7kM9/venera-configs/blob/main/avif-proxy-termux.py
+
+The source code of Venera-App has fixed some issues, while others have only added the functionality of copying links and link parsing redirection.
+
+The comic sources from this origin support the functions of copying links and link parsing redirection.
 
 ## Link：
 ```
