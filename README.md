@@ -6,7 +6,11 @@ Due to the large number of manga sources, if you find a manga source is no longe
 There are many sources for comics. If you find any that are no longer working, please report an issue on this homepage. You will need to provide the name of the comic source and the error log. You can export this information from the Venera settings.
 Allow secondary modifications and re-releases, but do not permit direct copying of the original source!!!All items not marked with "second revision" or similar are original or nearly completely redone sources!!!
 
-允许二次修改发布但不允许直接搬运原创源！！！没标二改等字样的均为原创或几乎重做的源！！！
+允许二次修改发布但不允许直接搬运原创源！！！没标二改等字样的均为原创或几乎重做的源！！
+
+Some comic sources, such as Bilibili Comics, use the AVIF image format, which some Venera readers cannot read. Therefore, you need to follow the tutorial below to install the corresponding software to support reading AVIF format images.
+
+部分漫画源，比如说哔哩漫画，它的图片格式是avif格式的，有的venera阅读器读不了，所以需要根据以下教程去安装对应的软件来支持阅读avif格式的图片。
 
 Use AI to modify expired comic sources or add new features.
 
