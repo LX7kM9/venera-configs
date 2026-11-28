@@ -3,10 +3,11 @@ Due to the large number of manga sources, if you find a manga source is no longe
 
 因为漫画源众多，所以如果发现漫画源失效请在本主页发issue，会修复漫画源。发issue时必须提供漫画源名称和日志，venera的设置里可以导出日志，日志必须打开禁用长度限制和记录所有请求。
 
-There are many sources for comics. If you find any that are no longer working, please report an issue on this homepage. You will need to provide the name of the comic source and the error log. You can export this information from the Venera settings.
-Allow secondary modifications and re-releases, but do not permit direct copying of the original source!!!All items not marked with "second revision" or similar are original or nearly completely redone sources!!!
-
 允许二次修改发布但不允许直接搬运原创源！！！没标二改等字样的均为原创或几乎重做的源！！
+
+There are many sources for comics. If you find any that are no longer working, please report an issue on this homepage. You will need to provide the name of the comic source and the error log. You can export this information from the Venera settings.
+
+Allow secondary modifications and re-releases, but do not permit direct copying of the original source!!!All items not marked with "second revision" or similar are original or nearly completely redone sources!!!
 
 Some comic sources, such as Bilibili Comics, use the AVIF image format, which some Venera readers cannot read. Therefore, you need to follow the tutorial below to install the corresponding software to support reading AVIF format images.
 
