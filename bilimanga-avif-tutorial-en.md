@@ -252,6 +252,9 @@ AVIF conversion service address:
 http://127.0.0.1:8787
 (pre-filled by default; normally no need to change; if cleared, fill it again)
 
+Enable AVIF conversion service:
+ON (default; when OFF, the address and public image proxy above are ignored)
+
 Notes:
 - http, not https;
 - 127.0.0.1, not localhost;

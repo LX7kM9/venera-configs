@@ -108,7 +108,7 @@
         "name": "哔哩漫画",
         "fileName": "bilimanga.js",
         "key": "bilimanga",
-        "version": "2.3.7",
+        "version": "2.3.8",
         "description": "非个人自制，修复搜索功能，因部分venera软件不支持avif图片格式，所以增加了解析功能，需要根据说明安装对应软件跟插件，增加漫画详情页链接复制，支持链接解析跳转"
     },
     {
