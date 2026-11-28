@@ -19,7 +19,8 @@ English Tutorial:
 https://github.com/LX7kM9/venera-configs/blob/main/bilimanga-avif-tutorial-en.md
 
 avif reader plugin download/avif阅读插件下载：
-https://github.com/LX7kM9/venera-configs/blob/main/avif-proxy-termux.py
+https://raw.githubusercontent.com/LX7kM9/venera-configs/main/avif-proxy-termux.py
+https://cdn.jsdelivr.net/gh/LX7kM9/venera-configs@main/avif-proxy-termux.py
 
 The source code of Venera-App has fixed some issues, while others have only added the functionality of copying links and link parsing redirection.
 
