@@ -419,13 +419,77 @@ function prepareCaptchaImage(raw) {
   return ab;
 }
 
+const TUTORIAL_TEXT = "0. 第一次成功之后，日常怎么看\n\n推荐：先创建一个一键启动脚本（只需做一次）\n\ncat > ~/start-proxy.sh <<'SH'\n#!/data/data/com.termux/files/usr/bin/bash\ntermux-wake-lock\nif ! curl -s --max-time 1 http://127.0.0.1:8787/health | grep -q ok; then\n  nohup python ~/avif-proxy-termux.py > ~/avif-proxy.log 2>&1 &\n  sleep 1\nfi\ncurl -s http://127.0.0.1:8787/health\nSH\nchmod +x ~/start-proxy.sh\n\n以后每次手机重启或代理被关，只要执行：\n\n~/start-proxy.sh\n\n输出 ok 就打开 Venera 看。\n\n情况 A：手机没重启，Termux 和代理还在跑\n  - 直接打开 Venera 看即可；\n  - 想确认的话，执行 ~/start-proxy.sh，输出 ok 就正常；\n  - 不需要改源设置，不需要重新导入源。\n\n情况 B：手机重启过，或 Termux/代理被关了\n  1. 打开 Termux；\n  2. 执行 ~/start-proxy.sh\n     （如果脚本还没创建，先按上面的“一键启动脚本”创建一次）\n  3. 看到 ok 后，打开 Venera 直接看，源设置仍然是 http://127.0.0.1:8787。\n\n  如果脚本启动失败，再手动执行：\n     termux-wake-lock\n     nohup python ~/avif-proxy-termux.py > ~/avif-proxy.log 2>&1 &\n     curl http://127.0.0.1:8787/health\n\n情况 C：代理在跑，但 Venera 还是不显示\n  - 先执行 ~/start-proxy.sh，确认输出 ok；\n  - 如果仍不是 ok：先 pkill -f avif-proxy-termux.py，再执行 ~/start-proxy.sh；\n  - 强停 Venera 再打开；\n  - 看 ~/avif-proxy.log 有没有 CONVERT；\n  - 确认设置是 http://127.0.0.1:8787，公共 wsrv 关闭。\n\n不需要每次做的事：\n  - 不需要重新导入漫画源；\n  - 不需要重新填 AVIF 转换服务地址；\n  - 不需要 localhost.run / cloudflared 隧道；\n  - 不需要公共图片代理。\n\n1. 原理（先看懂这个，后面不容易迷路）\n\n哔哩漫画的章节图片是 AVIF 格式，Venera 当前的 Flutter 解码器不支持 AVIF，\n所以直接看会报 \"Could not decompress image\"。\n\n最终方案分成两半：\n\n  1) 漫画源（v2.3.1 及以上）用 Venera 自己的网络去图片站把 AVIF 原图取下来。\n     这一步带着 App 的 Cookie/Referer，和正常看图完全一样，不会被图床拦。\n\n  2) 源把 AVIF 转成 base64，POST 给手机本地 127.0.0.1:8787 的代理。\n     代理只用 ffmpeg 把 AVIF 解码并重新编码成 WebP，再把 WebP 的 base64 返回。\n     源解码后交给 Venera 显示。\n\n代理不访问图床，只做纯转码，所以不会遇到图床风控、Cookie、限流的问题。\n整个链路都在手机内部，不经过公网。\n\n  源取 AVIF（带 App 网络）\n        -> base64\n        -> POST http://127.0.0.1:8787/convert\n        -> 本地 ffmpeg 转 WebP\n        -> base64 返回\n        -> 源解码\n        -> Venera 显示\n\n\n2. 准备文件\n\n需要两个文件：\n\n  bilimanga.js              漫画源，版本必须是 2.3.1 及以上\n  avif-proxy-termux.py      本地转换代理\n\n它们通常已经在手机的“下载”目录：\n\n  /storage/emulated/0/Download/bilimanga.js\n  /storage/emulated/0/Download/avif-proxy-termux.py\n\n\n3. 安装 Termux\n\n  3.1 从 F-Droid 安装 Termux：\n      https://f-droid.org/packages/com.termux/\n\n      不要用应用商店里的旧版 Termux。\n\n  3.2 打开 Termux，更新软件包：\n\n      pkg update\n      pkg upgrade -y\n\n      升级过程中如果出现 openssl.cnf、sources.list 之类的\n      “Configuration file ... (Y/I/N/O/D/Z) [default=N]” 提示，\n      直接按 N 再回车，保留现有配置即可。\n\n  3.3 安装 Python 和 ffmpeg：\n\n      pkg install -y python ffmpeg curl\n\n      安装完成后检查：\n\n      python --version\n      ffmpeg -version\n\n      能打印出版本号就说明好了。\n\n\n4. 把代理脚本放进 Termux 的家目录\n\n  4.1 给 Termux 存储权限：\n\n      termux-setup-storage\n\n      弹出权限请求时选择“允许”。\n\n  4.2 复制脚本：\n\n      cp /storage/emulated/0/Download/avif-proxy-termux.py ~/\n\n  4.3 确认文件存在：\n\n      ls -l ~/avif-proxy-termux.py\n\n      应该能看到一个约 8KB 的文件。\n\n      如果提示 Permission denied：\n        - 重新执行 termux-setup-storage 并允许权限；\n        - 或者用文件管理器把脚本放到 Termux 能读的位置；\n        - 或者用 termux-setup-storage 后从 ~/storage/downloads 复制。\n\n\n5. 启动本地代理\n\n  5.1 后台启动：\n\n      nohup python avif-proxy-termux.py > ~/avif-proxy.log 2>&1 &\n\n  5.2 验证：\n\n      curl http://127.0.0.1:8787/health\n\n      返回 ok 就说明代理在监听。\n\n      如果 curl 没装，也可以用手机浏览器打开：\n      http://127.0.0.1:8787/health\n\n  5.3 看日志：\n\n      cat ~/avif-proxy.log\n\n      正常会看到：\n\n      AVIF proxy (Termux) listening on http://127.0.0.1:8787\n        ffmpeg: /data/data/com.termux/files/usr/bin/ffmpeg\n\n  5.4 如果报 Address already in use：\n\n      pkill -f avif-proxy-termux.py\n      nohup python avif-proxy-termux.py > ~/avif-proxy.log 2>&1 &\n\n      确保同一时间只有一个代理进程。\n\n  5.5 如果想前台运行看错误：\n\n      pkill -f avif-proxy-termux.py\n      python avif-proxy-termux.py\n\n      终端会直接打印启动信息和错误，按 Ctrl+C 停止。\n\n\n6. 让 Termux 不被系统杀掉\n\n  6.1 获取 wake lock：\n\n      termux-wake-lock\n\n      通知栏里应显示 wake lock held。\n\n  6.2 华为/安卓电池设置：\n\n      设置 -> 电池 -> 应用启动管理 -> Termux\n      改为“手动管理”，允许：\n        自启动\n        关联启动\n        后台活动\n\n      设置 -> 电池 -> 更多电池设置/电池优化 -> Termux\n      设为“不限制”。\n\n  6.3 最近任务里给 Termux 加锁（下拉卡片上的锁图标），\n      防止一键清理时把它杀掉。\n\n  6.4 不要把 Termux 从最近任务里划掉；\n      代理和 SSH 都不要随便停。\n\n\n7. 安装漫画源\n\n  7.1 打开 Venera -> 漫画源。\n\n  7.2 如果之前有旧的“哔哩漫画”源，先删除，避免版本冲突。\n\n  7.3 导入新源：\n\n      来源库/从文件导入 -> 选择\n      /storage/emulated/0/Download/bilimanga.js\n\n  7.4 确认源版本是 2.3.1 及以上。\n\n  7.5 打开源的设置，填写：\n\n      AVIF 转换服务地址：\n      http://127.0.0.1:8787\n      （现在默认已经填好，一般不用改；如果被清空就重新填这个）\n\n      注意：\n        - 必须是 http，不是 https；\n        - 地址是 127.0.0.1，不是 localhost；\n        - 末尾不要加 /；\n        - 不要填 xxxx 占位符。\n\n      “使用公共图片转换 wsrv.nl”：\n      关闭。\n\n      其他设置（字号、主题等）按自己喜好，不影响本教程。\n\n\n8. 打开章节验证\n\n  8.1 重要：改完设置后，把 Venera 从最近任务里划掉，\n      或者 设置 -> 应用 -> Venera -> 强行停止，\n      再重新打开。否则运行中的源实例可能还在用旧地址。\n\n  8.2 进入《飯罪系寫真偶像毫無抵抗力!?》第 1 餐。\n\n  8.3 看 Termux 代理日志：\n\n      cat ~/avif-proxy.log\n\n      成功时会出现：\n\n      CONVERT image/webp in=274493B out=...\n\n  8.4 同时 Venera 里应该开始显示图片，底部进度会从 1/51 往后走。\n\n  8.5 第一张图会稍慢（源要先下载 AVIF，再 base64，再转码），\n      后面会走代理缓存，快很多。\n\n\n9. 常见问题排查\n\n  9.1 浏览器打开 http://127.0.0.1:8787/health 没有 ok\n\n      - 代理没启动：\n        ps -ef | grep avif-proxy\n        没有就重新启动。\n      - 端口被占用：\n        pkill -f avif-proxy-termux.py\n        再启动。\n      - 启动报错：\n        前台运行 python avif-proxy-termux.py 看报错。\n\n  9.2 代理日志没有 CONVERT\n\n      - 源没有把请求发到代理：\n        检查 Venera 设置里的地址是不是 http://127.0.0.1:8787；\n        强停 Venera 再打开。\n      - 源版本不是 2.3.1 及以上：\n        重新导入 Download/bilimanga.js。\n      - 代理收到请求但转码失败：\n        看日志里的 CONVERT ERROR，通常是 ffmpeg 没装好。\n\n  9.3 CONVERT ERROR\n\n      - 确认 ffmpeg 可用：\n        ffmpeg -version\n      - 重新安装：\n        pkg install -y ffmpeg\n      - 确认脚本是最新版（带 /convert 接口）。\n\n  9.4 Venera 报 502 / DioException\n\n      - 强停 Venera 再打开；\n      - 确认代理在 127.0.0.1:8787；\n      - 确认设置里没有 https、没有末尾 /、没有空格；\n      - 确认源版本 2.3.1 及以上。\n\n  9.5 图片还是 AVIF 报错\n\n      - 说明请求没有走新代理，或者源还是旧版；\n      - 检查代理日志有没有 CONVERT；\n      - 强停 Venera；\n      - 删除旧源，重新导入 2.3.1 及以上。\n\n  9.6 之前配置过 localhost.run / cloudflared / wsrv\n\n      - 这些现在都不需要了；\n      - 停掉 cloudflared/SSH 隧道；\n      - 源地址只用 http://127.0.0.1:8787；\n      - 公共 wsrv 关闭。\n\n  9.7 手机重启后\n\n      - 重新打开 Termux；\n      - termux-wake-lock；\n      - nohup python avif-proxy-termux.py > ~/avif-proxy.log 2>&1 &\n      - curl http://127.0.0.1:8787/health 确认 ok；\n      - Venera 直接看，不用改源设置。\n\n\n10. 日常维护\n\n  - Termux 保持后台；\n  - wake lock 保持；\n  - 电池优化设为不限制；\n  - 代理日志变大时可以清空：\n    > ~/avif-proxy.log\n  - 不需要时停止代理：\n    pkill -f avif-proxy-termux.py\n  - 不再使用时，把源设置里的地址清空即可。\n\n\n11. 安全说明\n\n  - 代理只监听 127.0.0.1，只有本机可以访问；\n  - 不要在脚本里把 HOST 改成 0.0.0.0 后暴露到公网；\n  - /convert 只接收本机源发来的 AVIF，不访问任意 URL；\n  - 漫画图片不会经过第三方服务器。\n\n\n12. 一句话总结\n\n  源用 App 的网络取 AVIF，Termux 里的 ffmpeg 只负责把 AVIF 转成 WebP，\n  全程 127.0.0.1，不需要电脑、不需要隧道、不需要公共代理。\n  最终设置只有一行：http://127.0.0.1:8787\n";
+
+const B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+function bytesToBase64(input) {
+  const b = input instanceof Uint8Array ? input : new Uint8Array(input);
+  let out = "";
+  let i = 0;
+  for (; i + 2 < b.length; i += 3) {
+    const n = (b[i] << 16) | (b[i + 1] << 8) | b[i + 2];
+    out += B64_CHARS[(n >> 18) & 63] + B64_CHARS[(n >> 12) & 63] + B64_CHARS[(n >> 6) & 63] + B64_CHARS[n & 63];
+  }
+  const rem = b.length - i;
+  if (rem === 1) {
+    const n = b[i] << 16;
+    out += B64_CHARS[(n >> 18) & 63] + B64_CHARS[(n >> 12) & 63] + "==";
+  } else if (rem === 2) {
+    const n = (b[i] << 16) | (b[i + 1] << 8);
+    out += B64_CHARS[(n >> 18) & 63] + B64_CHARS[(n >> 12) & 63] + B64_CHARS[(n >> 6) & 63] + "=";
+  }
+  return out;
+}
+
+function base64ToBytes(str) {
+  const s = String(str || "").replace(/[^A-Za-z0-9+/=]/g, "");
+  const out = new Uint8Array(Math.floor(s.length * 3 / 4));
+  let p = 0;
+  for (let i = 0; i < s.length; i += 4) {
+    const c1 = B64_CHARS.indexOf(s[i]);
+    const c2 = B64_CHARS.indexOf(s[i + 1]);
+    const c3 = s[i + 2] === "=" ? 0 : B64_CHARS.indexOf(s[i + 2]);
+    const c4 = s[i + 3] === "=" ? 0 : B64_CHARS.indexOf(s[i + 3]);
+    const n = (c1 << 18) | (c2 << 12) | (c3 << 6) | c4;
+    if (p < out.length) out[p++] = (n >> 16) & 0xff;
+    if (s[i + 2] !== "=" && p < out.length) out[p++] = (n >> 8) & 0xff;
+    if (s[i + 3] !== "=" && p < out.length) out[p++] = n & 0xff;
+  }
+  return out.buffer;
+}
+
 class BiliManga extends ComicSource {
   name = "哔哩漫画";
   key = "bilimanga";
-  version = "2.2.1"; // 2.1.0 验证码图片；2.2.0 搜索加速+0结果提示；2.2.1 章节页禁用旧缓存/图片URL规范化
+  version = "2.3.7"; // 2.3.7 日常情况 A/B/C 改为按一键脚本操作
   minAppVersion = "1.6.0";
+  help = TUTORIAL_TEXT;
 
   url = "https://cdn.jsdelivr.net/gh/LX7kM9/venera-configs@main/bilimanga.js";
+  _imageQueue = Promise.resolve();
+
+  settings = {
+    avifProxyUrl: {
+      title: "AVIF 转换服务地址（默认 http://127.0.0.1:8787）",
+      type: "input",
+      validator: null,
+      default: "http://127.0.0.1:8787",
+    },
+    publicImageProxy: {
+      title: "使用公共图片转换 wsrv.nl（可能被网络屏蔽，失败就关掉）",
+      type: "switch",
+      default: false,
+    },
+    tutorial: {
+      title: "使用教程（AVIF 图片显示）",
+      type: "callback",
+      buttonText: "查看教程",
+      callback: function () {
+        UI.showDialog("哔哩漫画 AVIF 使用教程", TUTORIAL_TEXT, []);
+      },
+    },
+  };
 
   get baseUrl() {
     return "https://www.bilimanga.net";
@@ -470,6 +534,41 @@ class BiliManga extends ComicSource {
         "Accept-Language": lang,
       },
     ];
+  }
+
+  static imageFormat(buffer) {
+    let b = null;
+    try { b = new Uint8Array(buffer); } catch (e) { return "unknown"; }
+    if (b.length < 12) return "unknown";
+    if (b[0] === 0xff && b[1] === 0xd8) return "jpeg";
+    if (b[0] === 0x89 && b[1] === 0x50) return "png";
+    if (b[0] === 0x47 && b[1] === 0x49) return "gif";
+    if (b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46) return "webp";
+    if (b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70) {
+      const brand = String.fromCharCode(b[8], b[9], b[10], b[11]);
+      if (brand === "avif" || brand === "avis") return "avif";
+      return "iso";
+    }
+    return "unknown";
+  }
+
+  imageCandidates(realUrl) {
+    const src = String(realUrl || "");
+    const base = src.replace(/\?.*$/, "");
+    const stem = base.replace(/\.(avif|webp|jpe?g|png)$/i, "");
+    const out = [];
+    const add = function(u) {
+      if (u && out.indexOf(u) === -1) out.push(u);
+    };
+    add(stem + ".webp");
+    add(stem + ".webp?v=164");
+    add(stem + ".jpg");
+    add(stem + ".jpg?v=164");
+    add(stem + ".png");
+    add(stem + ".avif");
+    add(stem + ".avif?v=164");
+    add(src);
+    return out;
   }
 
   static validateImageBytes(buffer) {
@@ -842,14 +941,13 @@ class BiliManga extends ComicSource {
           { key: "goodnum", title: "收藏榜" },
           { key: "newhot", title: "新書榜" },
         ];
-        let parts = [];
-        await Promise.all(
+        let parts = await Promise.all(
           ranks.map(async function(r) {
             try {
               let body = await this.fetchBody("top-" + r.key, this.baseUrl + "/top/" + r.key + "/1.html");
-              parts.push({ title: r.title, comics: this.parseBookList(body), viewMore: "" });
+              return { title: r.title, comics: this.parseBookList(body) };
             } catch (e) {
-              parts.push({ title: r.title, comics: [], viewMore: "" });
+              return { title: r.title, comics: [] };
             }
           }.bind(this))
         );
@@ -940,6 +1038,79 @@ class BiliManga extends ComicSource {
     optionList: [],
     enableTagsSuggestions: false,
   };
+
+  enqueueImage(task) {
+      const next = this._imageQueue.then(task, task);
+      this._imageQueue = next.then(function() {}, function() {});
+      return next;
+    }
+
+  async fetchImageSerial(url, headers) {
+    const candidates = this.imageCandidates(url);
+    const proxy = String(this.loadSetting("avifProxyUrl") || "").trim().replace(/\/+$/, "");
+    const publicProxy = this.loadSetting("publicImageProxy") === true || String(this.loadSetting("publicImageProxy")) === "true";
+    if (publicProxy) {
+      const raw = String(url || "");
+      const base = raw.replace(/\?.*$/, "");
+      const stem = base.replace(/\.(avif|webp|jpe?g|png)$/i, "");
+      const avifUrl = stem + ".avif" + (raw.indexOf("?") !== -1 ? "?v=164" : "");
+      candidates.unshift("https://images.weserv.nl/?url=" + encodeURIComponent(avifUrl) + "&output=webp");
+      candidates.unshift("https://wsrv.nl/?url=" + encodeURIComponent(avifUrl) + "&output=webp");
+    }
+    const imgHeaders = Object.assign({}, headers, {
+      "Accept": "image/avif,image/webp,image/jpeg,image/png,image/*;q=0.8",
+    });
+    return await this.enqueueImage(async function() {
+      if (proxy) {
+        try {
+          const res = await Network.fetchBytes("GET", url, imgHeaders);
+          if (res && res.status === 200 && res.body) {
+            const b64 = bytesToBase64(res.body);
+            const conv = await Network.post(proxy + "/convert", { "Content-Type": "text/plain;charset=utf-8" }, b64);
+            if (conv && conv.status === 200 && conv.body) {
+              const out = base64ToBytes(conv.body);
+              const f = BiliManga.imageFormat(out);
+              if (f === "jpeg" || f === "png" || f === "gif" || f === "webp") {
+                return out;
+              }
+            }
+          }
+        } catch (e) {}
+      }
+      let last = "";
+      for (const candidate of candidates) {
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            const res = await Network.fetchBytes("GET", candidate, imgHeaders);
+            if (res && res.body && (res.status === undefined || res.status === 200)) {
+              const format = BiliManga.imageFormat(res.body);
+              if (format === "jpeg" || format === "png" || format === "gif" || format === "webp") {
+                return res.body;
+              }
+              if (format === "avif") {
+                last = "AVIF";
+                break;
+              }
+              last = "返回格式不支持：" + format;
+              break;
+            }
+            last = "HTTP " + (res && res.status);
+            if (res && res.status === 404) break;
+          } catch (e) {
+            last = e && e.message ? e.message : String(e);
+            if (String(last).indexOf("404") !== -1) break;
+          }
+          await new Promise(function(resolve) {
+            setTimeout(resolve, 800 * Math.pow(2, attempt) + Math.floor(Math.random() * 400));
+          });
+        }
+      }
+      if (last === "AVIF") {
+        throw "图床只返回 AVIF，当前 Venera 无法解码该格式。";
+      }
+      throw "图片加载失败（可能被站点限流）：" + last;
+    });
+  }
 
   comic = {
     idMatch: "^\\d+$",
@@ -1033,10 +1204,36 @@ class BiliManga extends ComicSource {
       doc.dispose();
       if (images.length === 0) throw "未解析到圖片（可能需要移動端環境，或章節為 VIP）";
 
+      const hasAvif = images.some(function(u) { return /\.avif(\?|$)/i.test(u); });
+      if (hasAvif) {
+        const altHeaders = Object.assign({}, this.pageHeaders(), { "cache-time": "no" });
+        const altUrl = "https://www.bilicomic.net/read/" + comicId + "/" + epId + ".html";
+        try {
+          const altRes = await Network.get(altUrl, altHeaders);
+          if (altRes && altRes.status === 200) {
+            const altDoc = new HtmlDocument(altRes.body);
+            const altContent = altDoc.querySelector("#acontentz") || altDoc;
+            const altImages = [];
+            for (let img of altContent.querySelectorAll("img")) {
+              let src = img.attributes["data-src"] || img.attributes["src"] || "";
+              if (!src) continue;
+              src = this._abs(src);
+              if (src.indexOf("motiezw.com") === -1) continue;
+              if (altImages.indexOf(src) === -1) altImages.push(src);
+            }
+            altDoc.dispose();
+            const hasNonAvif = altImages.some(function(u) { return /\.(jpe?g|png|webp)(\?|$)/i.test(u); });
+            if (hasNonAvif) images = altImages;
+          }
+        } catch (e) {}
+      }
+
       const CACHE_BUST = "v=164";
+      const trigger = this.baseUrl + "/themes/mobile/images/book-cover-no.svg";
       let busted = [];
       for (let src of images) {
-        busted.push(src + (src.indexOf("?") === -1 ? "?" : "&") + CACHE_BUST);
+        const real = src + (src.indexOf("?") === -1 ? "?" : "&") + CACHE_BUST;
+        busted.push(trigger + "#bilimanga-img=" + encodeURIComponent(real));
       }
       return { images: busted };
     }.bind(this),
@@ -1044,16 +1241,28 @@ class BiliManga extends ComicSource {
     onImageLoad: function(url, comicId, epId) {
       const referer = comicId && epId ? this.baseUrl + "/read/" + comicId + "/" + epId + ".html" : this.baseUrl + "/";
       const profiles = this.imageHeaderProfiles(referer);
-      const targetUrl = IMG_PROXY_TEMPLATE ? IMG_PROXY_TEMPLATE.split("{url}").join(encodeURIComponent(url)) : url;
-      const validate = function(buffer) { return BiliManga.validateImageBytes(buffer); };
-      const build = function(i) {
-        const headers = profiles[i < profiles.length ? i : profiles.length - 1];
+      const marker = /#bilimanga-img=(.+)$/.exec(String(url || ""));
+      const realUrl = marker ? decodeURIComponent(marker[1]) : String(url || "");
+      const targetUrl = IMG_PROXY_TEMPLATE ? IMG_PROXY_TEMPLATE.split("{url}").join(encodeURIComponent(realUrl)) : realUrl;
+      const headers = profiles[0];
+      const trigger = this.baseUrl + "/themes/mobile/images/book-cover-no.svg";
+      const source = this;
+      const build = function(attempt) {
         return {
-          url: targetUrl,
+          url: trigger,
           method: "GET",
           headers: headers,
-          onResponse: function(buffer) { return validate(buffer); },
-          onLoadFailed: function() { return build(i + 1); },
+          onResponse: async function() {
+            return await source.fetchImageSerial(targetUrl, headers);
+          },
+          onLoadFailed: function() {
+            if (attempt >= 1) return null;
+            return new Promise(function(resolve) {
+              setTimeout(function() {
+                resolve(build(attempt + 1));
+              }, 1200);
+            });
+          },
         };
       };
       return build(0);
