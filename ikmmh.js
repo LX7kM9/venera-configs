@@ -1,3 +1,17 @@
+/**
+ * 爱看漫（ikmmh）Venera 漫画源 v3.0.2（合并版）
+ *
+ * 基线：LX7kM9/venera-configs 的 ikmmh.js 3.0.1，保留「复制详情链接」「链接解析跳转」「收藏态」。
+ * 合并 handahao666-boop/venera_comic_source 的 ikmmh_v2 3.0.1 中针对站点改版的修复：
+ *  - 探索页按 div.mult 分区 + li.card 卡片解析，保留旧版 module-* 结构兜底；
+ *  - 详情页优先从 a.comic-chapter-link 取章节，章节接口仅作兜底；
+ *  - 详情标题/封面/简介/作者/更新/标签/推荐同时兼容新旧两套选择器；
+ *  - 章节图片分页先取 total 再最多 4 并发，接口不给 total 时退回串行探测；
+ *  - 403 地区封锁提示补充简繁中文关键词；
+ *  - 相对图片地址正则排除 ">"，避免把标签尾巴吃进 URL；
+ *  - 更新地址修正为 LX7kM9/venera-configs（原 VeneraX-configs 返回 404）。
+ */
+
 /** @type {import('./_venera_.js')} */
  
 function getValidatorCookie(htmlString) {
@@ -71,10 +85,10 @@ function assertSiteAccessible(res, url) {
   const body = String(res.body || "");
   if (
     Number(res.status) === 403 &&
-    /the\s+region\s+has\s+been\s+denied/i.test(body)
+    /the\s+region\s+has\s+been\s+denied|当前区域禁止访问|當前區域禁止訪問|当前地区禁止访问|當前地區禁止訪問|地区限制|地區限制/i.test(body)
   ) {
     throw new Error(
-      `爱看漫拒绝了当前地区的访问（403）。请在漫画源设置中填写本机可直接访问的官方域名；Cookie 或 User-Agent 无法解除地区封锁。地址：${url}`
+      `爱看漫拒绝了当前网络出口的地区访问（403）。请先用同一网络在浏览器打开原站确认能否访问；若原站能打开，请在漫画源设置里填写本机可直接访问的官方域名。地址：${url}`
     );
   }
   if (Number(res.status) === 403) {
@@ -282,7 +296,7 @@ function collectImagesFromText(text, baseUrl) {
 
   const textWithoutAbsoluteUrls = decoded.replace(lineImagePattern, " ");
   const imagePattern =
-    /\/[^/"'\s<,\]][^"'\s<>,\]]*?\.(?:jpe?g|png|webp|gif)(?:\?[^"'\s<>,\]]*)?/gi;
+    /\/[^/"'\s<>,\]][^"'\s<>,\]]*?\.(?:jpe?g|png|webp|gif)(?:\?[^"'\s<>,\]]*)?/gi;
   (textWithoutAbsoluteUrls.match(imagePattern) || []).forEach((url) =>
     addImageUrl(images, url, baseUrl)
   );
@@ -405,12 +419,8 @@ async function fetchReadPicsImages(config, epId) {
   const chapterId = config.apiCid || config.cid;
   const expected = parseInt(config.picCount || config.pageCount || config.count || 0, 10) || 0;
   const images = [];
-  const limit = 10;
-  let offset = 0;
-  let total = expected;
-  for (let guard = 0; guard < 80; guard++) {
-    if (total > 0 && offset >= total) break;
-    if (expected > 0 && offset >= expected) break;
+  const defaultLimit = 10;
+  const fetchPage = async (offset, limit) => {
     const res = await validatorPost(
       `${Ikm.baseUrl}/api/comic/read/pics`,
       {
@@ -419,12 +429,46 @@ async function fetchReadPicsImages(config, epId) {
       },
       `id=${encodeURIComponent(chapterId)}&aid=${encodeURIComponent(config.aid)}&offset=${offset}&limit=${limit}`
     );
-    const parsed = parseReadPicsImages(res, epId);
+    return parseReadPicsImages(res, epId);
+  };
+
+  // 先拉第 1 页：拿到 total 与每页条数，再决定并发拉取还是串行探测
+  const first = await fetchPage(0, defaultLimit);
+  if (!first.ok || first.images.length === 0) return images;
+  first.images.forEach((url) => addImageUrl(images, url, epId));
+  const pageSize = first.limit > 0 ? first.limit : first.images.length || defaultLimit;
+  const total = first.total > 0 ? first.total : expected;
+
+  if (total > pageSize) {
+    // 已知总页数：偏移固定步长，最多 4 个请求并发，结果按页序合并
+    const offsets = [];
+    for (let off = pageSize; off < total; off += pageSize) offsets.push(off);
+    const CONCURRENCY = 4;
+    for (let i = 0; i < offsets.length; i += CONCURRENCY) {
+      const batch = offsets.slice(i, i + CONCURRENCY);
+      const results = await Promise.all(
+        batch.map((off) => fetchPage(off, pageSize).catch(() => null))
+      );
+      results.forEach((parsed) => {
+        if (parsed && parsed.ok) {
+          parsed.images.forEach((url) => addImageUrl(images, url, epId));
+        }
+      });
+    }
+    return images;
+  }
+
+  if (total > 0) return images;
+
+  // 接口没给 total（配置里也没有 picCount）：退回串行探测，直到短页或空页，
+  // 否则新版「只看 total 就收手」的写法会只拿到第一页 10 张。
+  let offset = first.images.length;
+  for (let guard = 0; guard < 80; guard++) {
+    const parsed = await fetchPage(offset, pageSize);
     if (!parsed.ok || parsed.images.length === 0) break;
     parsed.images.forEach((url) => addImageUrl(images, url, epId));
-    if (parsed.total > 0) total = parsed.total;
     offset += parsed.images.length;
-    if (parsed.images.length < (parsed.limit || limit)) break;
+    if (parsed.images.length < pageSize) break;
   }
   return images;
 }
@@ -731,6 +775,87 @@ function buildImageLoadConfig(candidates, index, comicId, epId) {
   return config;
 }
 
+// ====== 卡片解析（探索页与详情页推荐共用，兼容新旧两套站点结构） ======
+
+function pickImageSrc(el) {
+  if (!el) return "";
+  const img = el.querySelector("img");
+  if (!img || !img.attributes) return "";
+  return img.attributes["data-src"] || img.attributes["src"] || "";
+}
+
+function bookUrlOf(href) {
+  const value = String(href || "").trim();
+  if (!value) return "";
+  return value.startsWith("http") ? value : `${Ikm.baseUrl}${value}`;
+}
+
+// 新版卡片：<li class="card"><a href="/book/123/"><img ...><div class="card-title">…</div></a></li>
+function parseCardComic(el) {
+  if (!el) return null;
+  const a = el.querySelector("a");
+  const href = (a && a.attributes && a.attributes["href"]) || "";
+  if (!href || !/\/book\/\d+/.test(href)) return null;
+  const titleEl = el.querySelector("div.card-title");
+  let title = titleEl && titleEl.text ? String(titleEl.text).trim() : "";
+  if (!title && a.attributes && a.attributes["title"]) {
+    title = String(a.attributes["title"]).trim();
+  }
+  title = title.split("~")[0].trim();
+  if (!title) return null;
+  return {
+    title,
+    cover: pickImageSrc(el),
+    id: bookUrlOf(href),
+  };
+}
+
+// 旧版卡片：<div class="item"><a href="/book/123/"><div class="thumb_img" data-src="…"></div><div class="title">…</div></a></div>
+function parseLegacyItem(el) {
+  if (!el) return null;
+  const a = el.querySelector("a");
+  const href = (a && a.attributes && a.attributes["href"]) || "";
+  const titleEl = el.querySelector("div.title");
+  let title = titleEl && titleEl.text ? String(titleEl.text).trim() : "";
+  if (!title && a && a.attributes && a.attributes["title"]) {
+    title = String(a.attributes["title"]).trim();
+  }
+  title = title.split("~")[0].trim();
+  if (!title || !href) return null;
+  const thumb = el.querySelector("div.thumb_img");
+  const cover =
+    (thumb && thumb.attributes && (thumb.attributes["data-src"] || thumb.attributes["src"])) ||
+    pickImageSrc(el);
+  return {
+    title,
+    cover: cover || "",
+    id: bookUrlOf(href),
+  };
+}
+
+function parseComicCards(container, newSelector, legacySelector) {
+  const comics = [];
+  const seen = new Set();
+  const push = (comic) => {
+    if (!comic || seen.has(comic.id)) return;
+    seen.add(comic.id);
+    comics.push(comic);
+  };
+  if (!container) return comics;
+  if (newSelector) {
+    container.querySelectorAll(newSelector).forEach((el) => push(parseCardComic(el)));
+  }
+  if (comics.length === 0 && legacySelector) {
+    container.querySelectorAll(legacySelector).forEach((el) => push(parseLegacyItem(el)));
+  }
+  return comics;
+}
+
+function isSameComicId(comicId, url) {
+  const match = String(url || "").match(/\/book\/(\d+)/);
+  return !!match && match[1] === String(comicId);
+}
+
 function needPassValidator(htmlString) {
   var cookie = getValidatorCookie(htmlString)
   if (cookie != null) {
@@ -744,7 +869,7 @@ class Ikm extends ComicSource {
   // 基础配置
   name = "爱看漫";
   key = "ikmmh";
-  version = "3.0.1";
+  version = "3.0.2";
   minAppVersion = "1.0.0";
   url = "https://cdn.jsdelivr.net/gh/LX7kM9/venera-configs@main/ikmmh.js";
   // 常量定义
@@ -828,26 +953,49 @@ class Ikm extends ComicSource {
         try {
           let res = await validatorGet(`${Ikm.baseUrl}/`, Ikm.webHeaders);
           let document = new HtmlDocument(res.body);
-          let parseComic = (e) => {
-            let title = e.querySelector("div.title").text.split("~")[0];
-            let cover = e.querySelector("div.thumb_img").attributes["data-src"];
-            let link = `${Ikm.baseUrl}${
-              e.querySelector("a").attributes["href"]
-            }`;
-            return {
-              title,
-              cover,
-              id: link,
-            };
-          };
-          return {
-            "本周推荐": document
+
+          // 新版首页：<div class="mult"><h2 class="mult-caption">独家精选</h2>…<li class="card">…</li></div>
+          const parts = {};
+          document.querySelectorAll("div.mult").forEach((section) => {
+            const titleEl =
+              section.querySelector("h2.mult-caption") || section.querySelector("h2");
+            let name = titleEl && titleEl.text ? String(titleEl.text).trim() : "";
+            if (!name) name = "推荐";
+            const comics = parseComicCards(section, "li.card", "div.item");
+            if (!comics.length) return;
+            if (!parts[name]) parts[name] = [];
+            const localIds = new Set(parts[name].map((c) => c.id));
+            comics.forEach((comic) => {
+              if (localIds.has(comic.id)) return;
+              localIds.add(comic.id);
+              parts[name].push(comic);
+            });
+          });
+
+          // 没有分区容器时，退回整页卡片，再去掉同名重复
+          if (!Object.keys(parts).length) {
+            const all = parseComicCards(document, "li.card", "");
+            if (all.length) parts["推荐"] = all;
+          }
+
+          // 旧版首页结构兜底
+          if (!Object.keys(parts).length) {
+            const weekly = document
               .querySelectorAll("div.module-good-fir > div.item")
-              .map(parseComic),
-            "今日更新": document
+              .map(parseLegacyItem)
+              .filter(Boolean);
+            const daily = document
               .querySelectorAll("div.module-day-fir > div.item")
-              .map(parseComic),
-          };
+              .map(parseLegacyItem)
+              .filter(Boolean);
+            if (weekly.length) parts["本周推荐"] = weekly;
+            if (daily.length) parts["今日更新"] = daily;
+          }
+
+          if (!Object.keys(parts).length) {
+            throw new Error("首页未解析到任何作品，站点结构可能再次变化。");
+          }
+          return parts;
         } catch (err) {
           throw new Error(`探索页面加载失败：${err.message}`);
         }
@@ -1111,7 +1259,7 @@ class Ikm extends ComicSource {
   // 漫画详情
   comic = {
     loadInfo: async (id) => {
-      // 加载收藏页并判断是否收藏
+      // 收藏态：多一次书柜请求，但详情页能正确显示「已收藏」；游客失败时静默忽略
       let isFavorite = false;
       try {
         let favorites = await this.favorites.loadComics(1, null);
@@ -1123,74 +1271,177 @@ class Ikm extends ComicSource {
 
       let document = new HtmlDocument(res.body);
       let comicId = id.match(/\d+/)[0];
-      // 获取章节数据
-      let epRes = await validatorGet(
-        `${Ikm.baseUrl}/api/comic/zyz/chapterlink?id=${comicId}`,
-        {
-          ...Ikm.jsonHead,
-          "referer": id,
-        }
-      );
-      let epData = parseJsonResponse(epRes, "章节接口");
+
+      // 章节：优先从新版详情页的章节链接取（站点改版后不再稳定提供 chapterlink 接口）
       let eps = new Map();
-      let chapterGroups = Array.isArray(epData.data)
-        ? epData.data
-        : epData.data
-          ? [epData.data]
-          : [];
-      chapterGroups.forEach((group) => {
-        let list = Array.isArray(group) ? group : group.list || group.chapters || [];
-        list.forEach((e) => {
-          let chapterUrl = absoluteUrl(e.url || e.link || e.href);
-          if (chapterUrl) eps.set(chapterUrl, e.name || e.title || "未命名章节");
+      try {
+        document.querySelectorAll("a.comic-chapter-link").forEach((e) => {
+          const href = (e.attributes && e.attributes["href"]) || "";
+          if (!href) return;
+          const chapterUrl = absoluteUrl(href);
+          if (!chapterUrl || eps.has(chapterUrl)) return;
+          const name = String(
+            (e.attributes && e.attributes["title"]) || e.text || ""
+          ).trim();
+          eps.set(chapterUrl, name || "未命名章节");
         });
-      });
-      if (eps.size === 0) {
-        throw new Error(`章节数据格式异常`);
+      } catch (e) {
+        console.error("解析详情页章节链接失败:", e);
       }
 
-      let titleElement = document.querySelector("div.book-hero__detail > div.title");
-      let title = (titleElement && titleElement.text) || `漫画 ${comicId}`;
-      let escapedTitle = title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      let thumb =
-        document
-          .querySelector("div.coverimg")
-          .attributes["style"].match(/\((.*?)\)/)?.[1] || "";
-      let desc = document
-        .querySelector("article.book-container__detail")
-        .text.match(
-          new RegExp(
-            `漫画名：${escapedTitle}(?:(?:[^。]*?(?:简介|漫画简介)\\s*[:：]?\\s*)|(?:[^。]*?))([\\s\\S]+?)\\.\\.\\.。`
-          )
-        );
-      let intro = desc?.[1]?.trim().replace(/\s+/g, " ") || "";
+      // 兜底：详情页没章节链接时，再试一次章节接口
+      if (eps.size === 0) {
+        try {
+          const epRes = await validatorGet(
+            `${Ikm.baseUrl}/api/comic/zyz/chapterlink?id=${comicId}`,
+            {
+              ...Ikm.jsonHead,
+              "referer": id,
+            }
+          );
+          const epData = parseJsonResponse(epRes, "章节接口");
+          const chapterGroups = Array.isArray(epData.data)
+            ? epData.data
+            : epData.data
+              ? [epData.data]
+              : [];
+          chapterGroups.forEach((group) => {
+            const list = Array.isArray(group)
+              ? group
+              : group.list || group.chapters || [];
+            list.forEach((e) => {
+              const chapterUrl = absoluteUrl(e.url || e.link || e.href);
+              if (chapterUrl && !eps.has(chapterUrl)) {
+                eps.set(chapterUrl, e.name || e.title || "未命名章节");
+              }
+            });
+          });
+        } catch (error) {
+          console.error("章节接口兜底失败:", error);
+        }
+      }
+      if (eps.size === 0) {
+        throw new Error("章节数据格式异常：详情页没有解析到章节链接，章节接口也没有可用数据");
+      }
+
+      // 标题：新版 h1.name（去掉作者 span），旧版 book-hero__detail 兜底
+      let title = "";
+      try {
+        const h1 = document.querySelector("h1.name");
+        if (h1) {
+          let raw = String(h1.text || "").trim();
+          const au = h1.querySelector(".author");
+          const auText = au ? String(au.text || "").trim() : "";
+          if (auText && raw.endsWith(auText)) {
+            raw = raw.slice(0, raw.length - auText.length);
+          }
+          title = raw.trim();
+        }
+      } catch (e) {}
+      if (!title) {
+        const titleElement = document.querySelector("div.book-hero__detail > div.title");
+        title = (titleElement && titleElement.text) || "";
+      }
+      title = title.split("~")[0].trim() || `漫画 ${comicId}`;
+
+      // 封面：新版 .book-cover img，旧版 div.coverimg 的 background 兜底
+      let thumb = "";
+      try {
+        const coverImg = document.querySelector(".book-cover img");
+        if (coverImg && coverImg.attributes) {
+          thumb = coverImg.attributes["src"] || coverImg.attributes["data-src"] || "";
+        }
+      } catch (e) {}
+      if (!thumb) {
+        const coverBox = document.querySelector("div.coverimg");
+        const style = (coverBox && coverBox.attributes && coverBox.attributes["style"]) || "";
+        // 旧站用 background-image:url(...)，可能带引号，去掉引号与空白
+        thumb = ((style.match(/\((.*?)\)/) || [])[1] || "")
+          .replace(/^['"]|['"]$/g, "")
+          .trim();
+      }
+
+      // 简介：新版 .comic-intro，依次退回旧版详情正文、og:description
+      let intro = "";
+      try {
+        const introEl = document.querySelector(".comic-intro");
+        if (introEl) intro = String(introEl.text || "");
+      } catch (e) {}
+      if (!intro) {
+        try {
+          const detail = document.querySelector("article.book-container__detail");
+          const matched = detail
+            ? String(detail.text || "").match(/简介\s*[:：]([\s\S]+)$/)
+            : null;
+          if (matched) intro = matched[1];
+        } catch (e) {}
+      }
+      if (!intro) {
+        try {
+          const og = document.querySelector("meta[property='og:description']");
+          if (og && og.attributes) intro = String(og.attributes["content"] || "");
+        } catch (e) {}
+      }
+      intro = intro
+        .replace(/收藏\s*\d+\s*开始阅读\s*点评\s*\d+/g, "")
+        .replace(/^\s*漫画名\s*[:：]\s*/, "")
+        .replace(/^\s*(?:漫画简介|简介)\s*[:：]\s*/, "")
+        .replace(/[.．]{3,}。?\s*$/, "")
+        .replace(/\s+/g, " ")
+        .trim();
+
+      // 作者 / 更新 / 标签
+      let author = "";
+      try {
+        const authorEl =
+          document.querySelector(".author") ||
+          document.querySelector("div.book-container__author");
+        author = authorEl ? String(authorEl.text || "") : "";
+      } catch (e) {}
+      author = author.replace(/^\s*作者\s*[:：]\s*/, "").trim();
+
+      let updateText = "";
+      try {
+        const updateEl =
+          document.querySelector(".update_time") ||
+          document.querySelector("div.update > a > em");
+        updateText = updateEl ? String(updateEl.text || "").trim() : "";
+      } catch (e) {}
+
+      let tags = [];
+      try {
+        const typesBox = document.querySelector(".types");
+        const tagEls = typesBox
+          ? typesBox.querySelectorAll("a.type")
+          : document.querySelectorAll("div.book-hero__detail > div.tags > a");
+        tags = tagEls
+          .map((e) => String(e.text || "").trim())
+          .filter((t) => t);
+      } catch (e) {}
+
+      // 推荐：新版 li.card，旧版 module-guessu 兜底；排除当前作品本身
+      const recommend = parseComicCards(
+        document,
+        "li.card",
+        "div.module-guessu > div.item"
+      ).filter(
+        (comic) => comic.id !== id && !isSameComicId(comicId, comic.id)
+      );
+
+      const tagMap = {};
+      if (author) tagMap["作者"] = [author];
+      if (updateText) tagMap["更新"] = [updateText];
+      if (tags.length) tagMap["标签"] = tags;
 
       return {
-        title: title.split("~")[0],
+        title,
         cover: thumb,
         description: intro,
-        tags: {
-          "作者": [
-            document
-              .querySelector("div.book-container__author")
-              .text.split("作者：")[1],
-          ],
-          "更新": [document.querySelector("div.update > a > em").text],
-          "标签": document
-            .querySelectorAll("div.book-hero__detail > div.tags > a")
-            .map((e) => e.text.trim())
-            .filter((text) => text),
-        },
+        tags: tagMap,
         chapters: eps,
-        recommend: document
-          .querySelectorAll("div.module-guessu > div.item")
-          .map((e) => ({
-            title: e.querySelector("div.title").text.split("~")[0],
-            cover: e.querySelector("div.thumb_img").attributes["data-src"],
-            id: `${Ikm.baseUrl}${e.querySelector("a").attributes["href"]}`,
-          })),
+        recommend,
         isFavorite: isFavorite,
-        // ====== 新增：提供详情页 URL 以便复制链接 ======
+        // 详情页 URL，供客户端复制链接 / 链接跳转使用
         url: `${Ikm.baseUrl}/book/${comicId}/`,
       };
     },

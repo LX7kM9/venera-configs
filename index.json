@@ -101,14 +101,14 @@
         "name": "爱看漫",
         "fileName": "ikmmh.js",
         "key": "ikmmh",
-        "version": "3.0.1",
+        "version": "3.0.2",
         "description": "非个人自制，增加漫画详情页链接复制，支持链接解析跳转"
     },
     {
         "name": "哔哩漫画",
         "fileName": "bilimanga.js",
         "key": "bilimanga",
-        "version": "2.3.8",
+        "version": "2.4.7",
         "description": "非个人自制，修复搜索功能，因部分venera软件不支持avif图片格式，所以增加了解析功能，需要根据说明安装对应软件跟插件，增加漫画详情页链接复制，支持链接解析跳转"
     },
     {
@@ -521,7 +521,7 @@
         "name": "包子漫画",
         "fileName": "baozi.js",
         "key": "baozi",
-        "version": "1.2.3",
+        "version": "1.2.5",
         "description": "官方版本，增加新的图片链接，增加漫画详情页链接复制，支持链接解析跳转"
     },
     {
@@ -661,7 +661,7 @@
         "name": "拷贝漫画",
         "fileName": "copy_manga.js",
         "key": "copy_manga",
-        "version": "2.3.3",
+        "version": "2.3.9",
         "description": "多账号登录优化（仅支持多收藏夹），支持自填写api和预置api，支持测速，优化功能触发后的反馈，增加漫画详情页链接复制，支持链接解析跳转"
     },
     {
