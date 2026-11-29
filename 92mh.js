@@ -1,4 +1,4 @@
-// 92漫画（h5.92mh.com）Venera 漫画源  v2.2.1
+// 92漫画（h5.92mh.com）Venera 漫画源  v2.3.0
 //
 // 站点实测结构（来自 App 抓包日志）：
 //   列表：/list/click/?page=N、/list/update/?page=N，条目链接 /manhua/<id>/
@@ -15,7 +15,7 @@
 class JiuErManHua extends ComicSource {
     name = "92漫画"
     key = "mh92"
-    version = "2.2.1"
+    version = "2.3.0"
     minAppVersion = "1.6.0"
     url = "https://cdn.jsdelivr.net/gh/LX7kM9/venera-configs@main/92mh.js"
 
@@ -1264,12 +1264,25 @@ class JiuErManHua extends ComicSource {
             else tags["进度"] = [status];
             this._disposeDoc(doc);
 
+            // 详情页的“热门推荐”整块 → recommend
+            let recommend = [];
+            try {
+                let secs = this._parseHomeSectionsRegex(html);
+                for (let sec of secs) {
+                    if (sec.title.indexOf("推荐") >= 0 || sec.title.indexOf("猜你") >= 0) {
+                        recommend = sec.comics.slice(0, 12);
+                        break;
+                    }
+                }
+            } catch (e) {}
+
             return new ComicDetails({
                 title: title,
                 cover: cover,
                 description: description,
                 tags: tags,
                 chapters: chapterMap,
+                recommend: recommend,
                 updateTime: updateTime,
                 url: url
             });
@@ -1442,11 +1455,13 @@ class JiuErManHua extends ComicSource {
         return out;
     }
 
+    // 站点详情页有多个目录：连载列表 / 番外篇列表 / 卷列表 → 返回分组 Map（App 会显示成多目录）
     _parseChapters(doc, mangaId) {
-        let items = [];
+        let groups = new Map();
         let seen = new Set();
         let anchors = this.qsa(doc, ["a[href*='/manhua/']"]);
         if (!anchors || anchors.length === 0) anchors = this.qsa(doc, ["a"]);
+
         for (let a of anchors) {
             let href = this._attr(a, "href");
             if (!href || href.indexOf("/manhua/") < 0) continue;
@@ -1461,33 +1476,106 @@ class JiuErManHua extends ComicSource {
             if (!cid || seen.has(cid)) continue;
 
             let text = this._text(a);
+            if (!text) continue;
             let sec = this._sectionOf(a);
-            let secShort = String(sec || "").replace(/列表$/, "");
-            let inMain = !secShort || sec.indexOf("连载") >= 0;
-            if (!inMain && text.indexOf(secShort + "·") !== 0) {
-                text = secShort + "·" + text;
-            }
+            let name = String(sec || "").replace(/列表$/, "").trim();
+            if (!name) name = "连载";
+            if (name.indexOf("连载") >= 0) name = "连载";
+
             let num = 0;
-            if (inMain) {
-                let tn = text.match(/(\d+(?:\.\d+)?)\s*(?:话|章|回|集)/);
-                if (tn) num = parseFloat(tn[1]);
-                if (!num) {
-                    let tn2 = text.match(/^第?\s*(\d+(?:\.\d+)?)\s*$/);
-                    if (tn2) num = parseFloat(tn2[1]);
-                }
+            let tn = text.match(/(\d+(?:\.\d+)?)\s*(?:话|章|回|集|卷)/);
+            if (tn) num = parseFloat(tn[1]);
+            if (!num) {
+                let tn2 = text.match(/^第?\s*(\d+(?:\.\d+)?)\s*$/);
+                if (tn2) num = parseFloat(tn2[1]);
             }
             if (!num) num = parseInt(cid) || 0;
 
             seen.add(cid);
-            items.push({ cid: cid, num: num, rank: inMain ? 0 : 1, text: text || ("第" + (items.length + 1) + "话") });
+            if (!groups.has(name)) groups.set(name, []);
+            groups.get(name).push({ cid: cid, num: num, text: text });
         }
 
-        items.sort((x, y) => (x.rank - y.rank) || (x.num - y.num));
-
-        let map = new Map();
-        for (let it of items) {
-            map.set(mangaId + "/" + it.cid, it.text);
+        let result = new Map();
+        for (let entry of groups) {
+            let name = entry[0];
+            let list = entry[1];
+            if (name === "连载") {
+                list.sort((x, y) => x.num - y.num);
+            }
+            let map = new Map();
+            for (let it of list) {
+                map.set(mangaId + "/" + it.cid, it.text);
+            }
+            if (map.size > 0) result.set(name, map);
         }
-        return map;
+        return result;
     }
-}
+
+    // ================= 阅读页解析 =================
+
+    _chapterUrl(mangaId, chapId, pageIndex) {
+        if (!pageIndex || pageIndex <= 1) {
+            return this.baseUrl + "/manhua/" + mangaId + "/" + chapId + ".html";
+        }
+        return this.baseUrl + "/manhua/" + mangaId + "/" + chapId + "-" + pageIndex + ".html";
+    }
+
+    _totalPages(html, mangaId, chapId) {
+        let total = 1;
+        let pm = html.match(/<p>\s*\d+\s*\/\s*(\d+)\s*<\/p>/i);
+        if (pm) total = parseInt(pm[1]) || 1;
+        if (!total || total < 1) total = 1;
+        if (total > 60) total = 60;
+        if (total === 1) {
+            let re = new RegExp("/manhua/" + mangaId + "/" + chapId + "-(\\d+)\\.html", "g");
+            let lm;
+            let maxPage = 1;
+            while ((lm = re.exec(html)) !== null) {
+                let n = parseInt(lm[1]);
+                if (n > maxPage && n < 60) maxPage = n;
+            }
+            total = maxPage;
+        }
+        return total;
+    }
+
+    _isUiImage(src, tag) {
+        let low = String(src).toLowerCase();
+        if (low.includes("loading") || low.includes("lazyload") || low.endsWith(".gif") || low.includes("blank.")) return true;
+        if (/(logo|icon|avatar|qrcode|banner|share|advert|sprite|default)/.test(low)) return true;
+        if (/h5\.92mh\.com\/(static|assets|images|css|js)\//.test(low)) return true;
+        if (/id=["']manga-image["']/i.test(tag)) return false;
+        return false;
+    }
+
+    _chapterImages(html) {
+        let out = [];
+        // 1) 站点正文图，优先且唯一
+        let mainRe = /<img\b[^>]*id=["']manga-image["'][^>]*>/i;
+        let mm = html.match(mainRe);
+        if (mm) {
+            let src = this._imgTagAttr(mm[0]);
+            if (src) out.push(this.absUrl(src));
+            if (out.length > 0) return out;
+        }
+        // 2) 没有 id 时，退化为“所有像图片的 <img>”，过滤站点图标/广告
+        let imgRe = /<img\b[^>]*>/gi;
+        let m;
+        while ((m = imgRe.exec(html)) !== null) {
+            let tag = m[0];
+            let src = this._imgTagAttr(tag);
+            if (!src) continue;
+            if (this._isUiImage(src, tag)) continue;
+            out.push(this.absUrl(src));
+        }
+        // 3) 脚本里的图片直链兜底
+        if (out.length === 0) {
+            let jsonRe = /["'](https?:\/\/[^"'\s\\]+?\.(?:jpg|jpeg|png|webp|avif))["']/gi;
+            while ((m = jsonRe.exec(html)) !== null) {
+                if (this._isUiImage(m[1], "")) continue;
+                out.push(this.absUrl(m[1]));
+            }
+        }
+        return out;
+    }}
