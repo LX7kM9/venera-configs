@@ -1,6 +1,6 @@
 /*
  * 包子漫画 · Venera 漫画源
- * 版本 1.2.5
+ * 版本 1.2.6
  * 以 1.2.3（含链接解析等新功能）为底，合并 1.2.1 的稳定修正：
  *   1. 恢复简/繁主域名回退：cn.bzmgcn.com、cn.baozimhcn.com 现返回 403 拦截页
  *   2. 默认主域名改回 webmota.com（实测 HTTP 200 可用）
@@ -12,6 +12,11 @@
  * 1.2.5 修复（重要）：官网把首页分区标题从 <div class="catalog-title"> 改成了
  *   <h2 class="catalog-title">，1.2.3 的 "div.catalog-title" 因此匹配不到，
  *   导致发现页报“首页未返回可识别的漫画列表”。改为只用类名匹配，不再绑定标签名。
+ *
+ * 1.2.6（吸收 1.2.2 的两处读图加固）：
+ *   1. 带 ?/# 的图片地址（可能带签名）原样返回，不改写主机、不加 /w640
+ *   2. 未指定 CDN 时，s1/s2.baozicdn.com、s1/s2.bzcdn.net 上的 /scomic/ 正文图
+ *      改走 as.baozimh.com 直连，避开轮换线路可能跳到的不可达节点
  */
 
 const baoziStandardReadPages = async function baoziStandardReadPages(startUrl, expected, loadPage, formatImage, initialBody) {
@@ -91,7 +96,7 @@ class Baozi extends ComicSource {
   // 唯一标识符
   key = "baozi";
 
-  version = "1.2.5";
+  version = "1.2.6";
 
   minAppVersion = "1.0.0";
 
@@ -593,13 +598,21 @@ class Baozi extends ComicSource {
       return baoziStandardReadPages(start, { section, chapter }, load, url => {
         const parts = url.match(/^(https:\/\/)([^/]+)(\/.*)$/i);
         if (!parts) throw new Error("包子：图片地址异常。");
-        const domain = this.loadSetting("cdn_domains") || parts[2];
+        // 带查询串/片段的地址可能带签名，改写主机会失效，原样返回
+        if (/[?#]/.test(url)) return url;
+        const path = parts[3].replace(/^\/w\d+(?=\/)/, "");
+        let domain = this.loadSetting("cdn_domains");
+        if (!domain) {
+          // 未指定 CDN 时沿用原站主机；s1/s2 轮换线路可能跳到不可达节点，正文图走直连 CDN
+          const rotating = /^s[12]\.(?:baozicdn\.com|bzcdn\.net)$/i.test(parts[2]);
+          domain = rotating && path.startsWith("/scomic/") ? "as.baozimh.com" : parts[2];
+        }
         const setting = this.loadSetting("image_quality");
         // static-tw 系列只提供原图，带 /w640 会 404
         const quality = /^static-tw\./.test(domain)
           ? ""
           : (setting == null ? this.settings.image_quality.default : setting);
-        return parts[1] + domain + quality + parts[3].replace(/^\/w\d+(?=\/)/, "");
+        return parts[1] + domain + quality + path;
       }, first);
     },
 
