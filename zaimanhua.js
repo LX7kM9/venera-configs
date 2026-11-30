@@ -2,7 +2,7 @@ class Zaimanhua extends ComicSource {
   // 基础信息
   name = "再漫画";
   key = "zaimanhua";
-  version = "1.2.6";   // 移植末尾章节评论功能并修复评论重复和无法发送评论即发送评论后无法即时刷新（loadChapterComments / sendChapterComment）
+  version = "1.3.1";   // 修复手动签到空 body 被服务端断连、已签到时误报网络错误；签到接口多域名降级；标题文案还原
   minAppVersion = "1.0.0";
   url =
     "https://cdn.jsdelivr.net/gh/LX7kM9/venera-configs@main/zaimanhua.js";
@@ -21,17 +21,253 @@ class Zaimanhua extends ComicSource {
     return `https://v4api.zaimanhua.com/app/v1/${path}`;
   }
 
-  // 每日签到
+  // ========== 每日签到 ==========
+  // 三个域名提供同一套签到/任务接口，按顺序降级，避免单个域名被墙/被 CDN 拒绝时整个签到失败
+  static SIGN_IN_URLS = [
+    "https://i.zaimanhua.com/lpi/v1/task/sign_in",
+    "https://m.zaimanhua.com/lpi/v1/task/sign_in",
+    "https://account-api.zaimanhua.com/v1/task/sign_in",
+  ];
+  static TASK_LIST_URLS = [
+    "https://i.zaimanhua.com/lpi/v1/task/list",
+    "https://m.zaimanhua.com/lpi/v1/task/list",
+    "https://account-api.zaimanhua.com/v1/task/list",
+  ];
+  // 必须带请求体：VeneraX 3.x 的 Rust HTTP 客户端在 POST 空 body 时不发 Content-Length，
+  // 服务端会直接断开连接（peer closed connection without sending TLS close_notify）。
+  static SIGN_BODY = "_v=2.3.8";
+  static FORM_HEADERS = { "Content-Type": "application/x-www-form-urlencoded;charset=utf-8" };
+
+  // 本地日期（YYYY-MM-DD）：签到按本机时区（北京时间）的自然日计算，
+  // 不能用 toISOString()（UTC），否则 00:00-08:00 会被当成前一天而漏签。
+  localDate() {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  }
+
+  // 拉取任务中心的原始数据（签到状态、连续天数、各档奖励、当前积分都在这里）
+  // 依次尝试多个域名，任何一个成功即返回
+  async fetchTaskData() {
+    let lastErr = "接口无响应";
+    for (const url of Zaimanhua.TASK_LIST_URLS) {
+      let data = null;
+      try {
+        const res = await Network.get(url, this.headers);
+        if (!res || res.status !== 200) {
+          lastErr = `HTTP ${res ? res.status : "无响应"}`;
+          continue;
+        }
+        data = JSON.parse(res.body);
+      } catch (e) {
+        lastErr = e.message || String(e);
+        continue;
+      }
+      if (!data) {
+        lastErr = "返回内容为空";
+        continue;
+      }
+      const errno = Number(data.errno);
+      if (errno === 0) return data.data || {};
+      if (errno === 99) throw new Error(data.errmsg || "登录已失效");
+      lastErr = data.errmsg || `errno ${errno}`;
+    }
+    throw new Error(lastErr);
+  }
+
+  // 读取并整理签到状态：今天是否已签、连续/累计天数、当天奖励积分、当前总积分
+  async querySignStatus() {
+    try {
+      const d = await this.fetchTaskData();
+      const task = d.task || {};
+      const signInfo = task.signInfo || {};
+      const sum = task.sumSignTask || {};
+      const currency = d.userCurrency || {};
+      const list = Array.isArray(signInfo.list) ? signInfo.list : [];
+      const day = Number(signInfo.currentDay) || 0;
+      const item = list[day - 1] || null;
+      return {
+        signed: signInfo.currentSign === true,
+        day: day,
+        cycle: list.length || 7,
+        continuous: Number(sum.continuousSignDays) || 0,
+        totalDays: Number(sum.sumSignDays) || 0,
+        reward: item && item.currency ? Number(item.currency.credits) || 0 : 0,
+        credits: Number(currency.credits) || 0,
+      };
+    } catch (e) {
+      console.log("[签到] 查询状态失败:", e);
+      return null;
+    }
+  }
+
+  // 只回答“今天签了没有”，用于自动签到判定；查询失败返回 null
+  async fetchSignStatus() {
+    const st = await this.querySignStatus();
+    return st ? st.signed : null;
+  }
+
+  // 发起一次签到请求，返回 { errno, msg }；errno: 0=成功 1=今天已签 99=未登录
+  // 带请求体 + 多域名降级；网络层异常不会抛出，而是记录在 msg 里
+  async requestSignIn() {
+    const headers = { ...this.headers, ...Zaimanhua.FORM_HEADERS };
+    let lastErr = "签到接口无响应";
+    for (const url of Zaimanhua.SIGN_IN_URLS) {
+      try {
+        const res = await Network.post(url, headers, Zaimanhua.SIGN_BODY);
+        if (!res || res.status !== 200) {
+          lastErr = `HTTP ${res ? res.status : "无响应"}`;
+          continue;
+        }
+        let data = {};
+        try { data = JSON.parse(res.body) || {}; } catch (e) {
+          lastErr = "返回内容无法解析";
+          continue;
+        }
+        const errno = Number(data.errno);
+        // 99 = 登录失效，换域名也没用，直接返回
+        return { errno, msg: data.errmsg || "" };
+      } catch (e) {
+        lastErr = e.message || String(e);
+      }
+    }
+    return { errno: -1, msg: lastErr };
+  }
+
+  // 把签到状态拼成对话框文本
+  formatSignStatus(st) {
+    const lines = [];
+    lines.push(`今天签到了吗：${st.signed ? "已签到 ✅" : "未签到 ❌"}`);
+    lines.push(`连续签到：${st.continuous} 天`);
+    lines.push(`累计签到：${st.totalDays} 天`);
+    lines.push(`本轮进度：第 ${st.day || "-"} 天 / 共 ${st.cycle} 天`);
+    lines.push(`${st.signed ? "今日签到积分" : "今天签到可得"}：+${st.reward} 积分`);
+    lines.push(`当前总积分：${st.credits}`);
+    lines.push("");
+    lines.push(`（${this.localDate()} 查询）`);
+    return lines.join("\n");
+  }
+
+  // 手动签到：先看服务端状态（已签直接提示），否则请求一次再回显结果 + 最新状态
+  async manualSignIn() {
+    if (!this.isLogged) {
+      UI.showMessage("请先登录再签到");
+      return;
+    }
+    const today = this.localDate();
+
+    // 1) 先查服务端：今天已经签过就不要再去请求签到接口
+    const before = await this.querySignStatus();
+    if (before && before.signed) {
+      this.saveData("lastSign", today);
+      this._signCheckedDay = today;
+      UI.showDialog(
+        "再漫画 · 每日签到",
+        `今天已经签到过了 ✅\n\n${this.formatSignStatus(before)}`,
+        [{ text: "知道了", style: "text", callback: () => {} }]
+      );
+      return;
+    }
+
+    // 2) 未签到（或状态查不到）→ 请求签到
+    let result;
+    try {
+      result = await this.requestSignIn();
+    } catch (e) {
+      result = { errno: -1, msg: e.message || String(e) };
+    }
+
+    // 3) 综合“接口返回”与“服务端最新状态”判断成败（状态可能有延迟，别互相打架）
+    const after = (await this.querySignStatus()) || before;
+    const signedNow = after && after.signed;
+    if (result.errno === 0 || result.errno === 1 || signedNow) {
+      this.saveData("lastSign", today);
+      this._signCheckedDay = today;
+    }
+
+    let head;
+    if (result.errno === 0) head = "✅ 签到成功";
+    else if (signedNow || result.errno === 1) head = "今天已经签到过了 ✅";
+    else if (result.errno === 99) head = "❌ 签到失败：登录已过期，请重新登录";
+    else head = `❌ 签到失败：${result.msg || "errno " + result.errno}`;
+
+    let content;
+    if (result.errno === 0 && after && !after.signed) {
+      // 刚签完状态还没刷新，不要一边显示“成功”一边显示“未签到”
+      content = `${head}\n\n（签到状态可能有延迟，稍后点“查看签到状态”确认）`;
+    } else if (after) {
+      content = `${head}\n\n${this.formatSignStatus(after)}`;
+    } else {
+      content = `${head}\n\n（签到状态查询失败，请稍后重试）`;
+    }
+    UI.showDialog("再漫画 · 每日签到", content, [{ text: "知道了", style: "text", callback: () => {} }]);
+  }
+
+  // 查看签到状态
+  async showSignStatus() {
+    if (!this.isLogged) {
+      UI.showMessage("请先登录再查看签到状态");
+      return;
+    }
+    const st = await this.querySignStatus();
+    if (!st) {
+      UI.showMessage("查询签到状态失败，请检查网络或重新登录");
+      return;
+    }
+    UI.showDialog("再漫画 · 签到状态", this.formatSignStatus(st), [{ text: "关闭", style: "text", callback: () => {} }]);
+  }
+
+  // 每日签到（自动）：buildUrl 每次都会调用，内部做单飞与当天去重
   async signTask() {
     if (!this.isLogged) return;
     if (!this.loadSetting("signTask")) return;
-    const lastSign = this.loadData("lastSign");
-    const newTime = new Date().toISOString().split("T")[0];
-    if (lastSign == newTime) return;
-    const res = await Network.post("https://i.zaimanhua.com/lpi/v1/task/sign_in", this.headers);
-    if (res.status !== 200) return;
-    this.saveData("lastSign", newTime);
-    if (JSON.parse(res.body)["errno"] == 0) UI.showMessage("签到成功");
+    const today = this.localDate();
+    // 本次运行已经确认过今天的状态，不再重复请求
+    if (this._signCheckedDay === today) return;
+    // 单飞：buildUrl 会在短时间内被调用多次，避免并发重复签到
+    if (this._signPromise) return this._signPromise;
+    // 失败后 5 分钟内不再自动重试，避免每个请求都去撞一次登录失效
+    if (this._signAttemptAt && Date.now() - this._signAttemptAt < 5 * 60 * 1000) return;
+
+    this._signPromise = (async () => {
+      let done = false;
+      try {
+        // 1) 以服务端状态为准（本地 lastSign 可能被上一次失败误写成“已签到”）
+        const signed = await this.fetchSignStatus();
+        if (signed === true) {
+          this.saveData("lastSign", today);
+          this._signCheckedDay = today;
+          done = true;
+          return;
+        }
+
+        // 2) 发起签到
+        const result = await this.requestSignIn();
+        if (result.errno === 0 || result.errno === 1) {
+          done = true;
+          this.saveData("lastSign", today);
+          this._signCheckedDay = today;
+          if (result.errno === 0) UI.showMessage("签到成功");
+        } else if (result.errno === 99) {
+          console.log("[签到] 登录已失效:", result.msg);
+          // 登录失效每天只提示一次，免得每个请求都弹
+          if (this._signAuthNotifiedDay !== today) {
+            this._signAuthNotifiedDay = today;
+            UI.showMessage("签到失败: 登录已过期，请重新登录");
+          }
+        } else {
+          console.log("[签到] 失败:", result.errno, result.msg);
+          UI.showMessage(`签到失败: ${result.msg || "errno " + result.errno}`);
+        }
+      } catch (e) {
+        console.log("[签到] 异常:", e);
+        UI.showMessage(`签到失败: ${e.message || e}`);
+      } finally {
+        if (!done) this._signAttemptAt = Date.now();
+        this._signPromise = null;
+      }
+    })();
+    return this._signPromise;
   }
 
   // 账户管理
@@ -86,7 +322,7 @@ class Zaimanhua extends ComicSource {
   // 探索页面
   explore = [
     {
-      title: "再漫画 更新",
+      title: "再漫画",
       type: "multiPageComicList",
       load: async (page) => {
         const res = await Network.get(this.buildUrl(`comic/update/list/0/${page}`), this.headers);
@@ -474,9 +710,21 @@ class Zaimanhua extends ComicSource {
 
   settings = {
     signTask: {
-      title: "每日签到",
+      title: "每日签到（自动）",
       type: "switch",
       default: false,
+    },
+    manualSign: {
+      title: "手动签到（立即签一次）",
+      type: "callback",
+      buttonText: "立即签到",
+      callback: () => this.manualSignIn(),
+    },
+    signStatus: {
+      title: "签到状态（今天是否已签 / 天数 / 积分）",
+      type: "callback",
+      buttonText: "查看",
+      callback: () => this.showSignStatus(),
     },
   };
 }

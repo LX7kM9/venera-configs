@@ -2,7 +2,7 @@
 class Lanraragi extends ComicSource {
     name = "Lanraragi"
     key = "lanraragi"
-    version = "1.2.3"   // 修复搜索参数类型错误（布尔值 vs 字符串）
+    version = "1.3.1"   // 支持 Tankoubon；修复分页页数、分类标题与分类查询
     minAppVersion = "1.4.0"
     url = "https://cdn.jsdelivr.net/gh/LX7kM9/venera-configs@main/lanraragi.js"
 
@@ -41,12 +41,40 @@ class Lanraragi extends ComicSource {
       }
     }
 
+    _serverPageSize() {
+        const base = this._base()
+        const cachedBase = String(this.loadData('archives_per_page_base') || '')
+        if (cachedBase !== base) return 0
+        return Number(this.loadData('archives_per_page') || 0)
+    }
+
     _getStart(key, page) {
         if (page === 1) {
             this.saveData(key, 0)
             return 0
         }
+        // 服务端每页数量以 /api/info 的 archives_per_page 为准；
+        // 不能用“上一页返回了几条”当页大小，否则最后一页变短时
+        // maxPage 会被算得越来越大，出现一页只有一个项目。
+        const serverSize = this._serverPageSize()
+        const size = serverSize > 0 ? serverSize : Number(this.loadData('page_size_' + key) || 0)
+        if (size > 0) return (page - 1) * size
         return Number(this.loadData(key) || 0)
+    }
+
+    _getPageSize(key, page, returned, total) {
+        const serverSize = this._serverPageSize()
+        if (serverSize > 0) return serverSize
+        const sizeKey = 'page_size_' + key
+        if (page === 1) {
+            let size = Number(returned) || 0
+            if (size <= 0) size = Number(total) > 0 ? Number(total) : 1
+            this.saveData(sizeKey, size)
+            return size
+        }
+        const saved = Number(this.loadData(sizeKey) || 0)
+        if (saved > 0) return saved
+        return returned > 0 ? returned : 1
     }
 
     _updateStart(key, returned) {
@@ -131,9 +159,108 @@ class Lanraragi extends ComicSource {
         return out
     }
 
-    async init() {
+    // ===== Tankoubon（TANK_xxx）支持 =====
+    // Lanraragi 的搜索在 groupby_tanks=true 时会把多个档案合并成一个
+    // 虚拟条目，arcid 形如 TANK_1783977104。这类 id 不能用于
+    // /api/archives/<id>/... 接口（服务端会返回 400 String is too short），
+    // 必须改用 /api/tankoubons/<id>/... 接口，并逐个成员档案拼装页面。
+
+    _isTankId(id) {
+        return typeof id === 'string' && id.indexOf('TANK_') === 0
+    }
+
+    _base() {
+        let b = (this.baseUrl || '').replace(/\/$/, '')
+        if (!/^https?:\/\//i.test(b)) b = 'http://' + b
+        return b
+    }
+
+    _coverUrl(id) {
+        const base = this._base()
+        if (this._isTankId(id)) {
+            return `${base}/api/tankoubons/${encodeURIComponent(id)}/thumbnail`
+        }
+        return `${base}/api/archives/${encodeURIComponent(id)}/thumbnail`
+    }
+
+    async _getJson(url) {
+        const res = await Network.get(url, this.headers)
+        if (res.status !== 200) throw `Invalid status code: ${res.status}`
         try {
-            const url = `${this.baseUrl}/api/categories`
+            return JSON.parse(res.body)
+        } catch (_) {
+            throw 'Invalid response body'
+        }
+    }
+
+    // 读取服务端每页数量（archives_per_page），用于正确计算分页。
+    async _ensureServerInfo() {
+        const cached = this._serverPageSize()
+        if (cached > 0) return cached
+        try {
+            const info = await this._getJson(`${this._base()}/api/info`)
+            const per = Number(info.archives_per_page)
+            if (per > 0) {
+                this.saveData('archives_per_page_base', this._base())
+                this.saveData('archives_per_page', per)
+                return per
+            }
+        } catch (_) {}
+        return 0
+    }
+
+    // 返回 tankoubon 的完整信息（result 里含 archives / full_data）
+    async _getTankFull(id) {
+        const base = this._base()
+        const data = await this._getJson(`${base}/api/tankoubons/${encodeURIComponent(id)}/full`)
+        return (data && (data.result || data)) || {}
+    }
+
+    // 递归展开 tankoubon，按阅读顺序返回成员档案的 metadata 数组
+    async _collectTankArchives(id, seen, preloaded) {
+        if (!seen) seen = []
+        if (seen.indexOf(id) >= 0) return []
+        seen.push(id)
+        const result = preloaded || await this._getTankFull(id)
+        const list = Array.isArray(result.archives) ? result.archives : []
+        const full = Array.isArray(result.full_data) ? result.full_data : []
+        const byId = {}
+        for (const a of full) {
+            if (a && a.arcid) byId[String(a.arcid)] = a
+        }
+        const out = []
+        for (const raw of list) {
+            const aid = String(raw)
+            if (this._isTankId(aid)) {
+                const nested = await this._collectTankArchives(aid, seen)
+                for (const n of nested) out.push(n)
+            } else {
+                out.push(byId[aid] || { arcid: aid })
+            }
+        }
+        // 少数服务端版本不返回 archives 顺序，退化为 full_data 顺序
+        if (out.length === 0) {
+            for (const a of full) {
+                if (a && a.arcid) out.push(a)
+            }
+        }
+        return out
+    }
+
+    _resolvePageUrl(page) {
+        const s = String(page || '')
+        if (!s) return null
+        if (/^https?:\/\//i.test(s)) return s
+        let p = s
+        if (p.indexOf('./') === 0) p = p.slice(1)
+        if (p.charAt(0) !== '/') p = '/' + p
+        return `${this._base()}${p}`
+    }
+
+    async init() {
+        try { await this._ensureServerInfo() } catch (_) {}
+        try {
+            const url = `${this._base()}/api/categories`
             const res = await Network.get(url, this.headers)
             if (res.status !== 200) { this.saveData('categories', []); return }
             let data = []
@@ -155,8 +282,9 @@ class Lanraragi extends ComicSource {
 
     explore = [
         { title: "Lanraragi", type: "multiPageComicList", load: async (page = 1) => {
-            const base = (this.baseUrl || '').replace(/\/$/, '')
+            const base = this._base()
             const exploreKey = 'explore_start'
+            await this._ensureServerInfo()
             let start = this._getStart(exploreKey, page)
             const qp = []
             const add = (k, v) => qp.push(`${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`)
@@ -169,9 +297,7 @@ class Lanraragi extends ComicSource {
             const data = JSON.parse(res.body)
             const list = Array.isArray(data.data) ? data.data : []
             const parseComic = (item) => {
-                let b = base
-                if (!/^https?:\/\//.test(b)) b = 'http://' + b
-                const cover = `${b}/api/archives/${item.arcid}/thumbnail`
+                const cover = this._coverUrl(item.arcid)
                 const tagRating = this._extractRatingFromTags(item.tags)
                 const stars = this._toStarsFromValue(tagRating ?? null)
                 return new Comic({ id: item.arcid, title: item.title || item.filename || item.arcid, subTitle: '', cover, tags: this._cleanListTags(item.tags), description: '页数: ' + (item.pagecount || '') + ' | 新: ' + (item.isnew || '') + ' | 扩展: ' + (item.extension || ''), stars })
@@ -181,8 +307,8 @@ class Lanraragi extends ComicSource {
             const total = (typeof data.recordsFiltered === 'number' && data.recordsFiltered >= 0)
                 ? data.recordsFiltered
                 : (start + returned)
-            const serverPage = returned || 1
-            const maxPage = Math.max(1, Math.ceil(total / serverPage))
+            const perPage = this._getPageSize(exploreKey, page, returned, total)
+            const maxPage = Math.max(1, Math.ceil(total / perPage))
             return { comics: list.map(parseComic), maxPage }
         }}
     ]
@@ -197,8 +323,8 @@ class Lanraragi extends ComicSource {
                 if (!cat) continue
                 const id = cat.id ?? cat._id ?? cat.name
                 const label = cat.name ?? String(id)
-                try { items.push({ label, target: new PageJumpTarget({ page: 'category', attributes: { category: id, param: null } }) }) }
-                catch (_) { items.push({ label, target: { page: 'category', attributes: { category: id, param: null } } }) }
+                try { items.push({ label, target: new PageJumpTarget({ page: 'category', attributes: { category: label, param: id } }) }) }
+                catch (_) { items.push({ label, target: { page: 'category', attributes: { category: label, param: id } } }) }
             }
             return items
         } } ],
@@ -207,12 +333,14 @@ class Lanraragi extends ComicSource {
 
     categoryComics = {
         load: async (category, param, options, page) => {
-            const base = (this.baseUrl || '').replace(/\/$/, '')
-            const key = 'category_start_' + String(category || '')
+            const base = this._base()
+            const catId = param || category
+            const key = 'category_start_' + String(catId || '')
+            await this._ensureServerInfo()
             let start = this._getStart(key, page)
             const qp = []
             const add = (k, v) => qp.push(`${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`)
-            add('category', category || '')
+            add('category', catId || '')
             add('sortby', 'date_added')
             add('order', 'desc')
             add('start', String(start))
@@ -222,7 +350,7 @@ class Lanraragi extends ComicSource {
             const data = JSON.parse(res.body)
             const list = Array.isArray(data.data) ? data.data : []
             const comics = list.map(item => {
-                const cover = `${base}/api/archives/${item.arcid}/thumbnail`
+                const cover = this._coverUrl(item.arcid)
                 const tags = this._cleanListTags(item.tags)
                 const tagRating = this._extractRatingFromTags(item.tags)
                 const stars = this._toStarsFromValue(tagRating ?? null)
@@ -241,15 +369,16 @@ class Lanraragi extends ComicSource {
             const total = typeof data.recordsFiltered === 'number' && data.recordsFiltered >= 0
                 ? data.recordsFiltered
                 : (start + returned)
-            const serverPage = returned || 1
-            const maxPage = Math.max(1, Math.ceil(total / serverPage))
+            const perPage = this._getPageSize(key, page, returned, total)
+            const maxPage = Math.max(1, Math.ceil(total / perPage))
             return { comics, maxPage }
         }
     }
 
     search = {
         load: async (keyword, options, page = 1) => {
-            const base = (this.baseUrl || '').replace(/\/$/, '')
+            const base = this._base()
+            await this._ensureServerInfo()
 
             const qp = []
             const add = (k, v) => qp.push(`${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`)
@@ -276,12 +405,7 @@ class Lanraragi extends ComicSource {
             add('groupby_tanks', groupby)
 
             const searchKey = 'search_start_' + encodeURIComponent(String(keyword || ''))
-            let start = 0
-            if (page === 1) {
-                this.saveData(searchKey, 0)
-            } else {
-                start = Number(this.loadData(searchKey) || 0)
-            }
+            let start = this._getStart(searchKey, page)
             add('start', String(start))
 
             const url = `${base}/api/search?${qp.join('&')}`
@@ -291,7 +415,7 @@ class Lanraragi extends ComicSource {
             const list = Array.isArray(data.data) ? data.data : []
 
             const comics = list.map(item => {
-                const cover = `${base}/api/archives/${item.arcid}/thumbnail`
+                const cover = this._coverUrl(item.arcid)
                 const tags = this._cleanListTags(item.tags)
                 const tagRating = this._extractRatingFromTags(item.tags)
                 const stars = this._toStarsFromValue(tagRating ?? null)
@@ -307,13 +431,13 @@ class Lanraragi extends ComicSource {
             })
 
             const returned = list.length
-            this.saveData(searchKey, start + returned)
+            this._updateStart(searchKey, returned)
 
             const total = (typeof data.recordsFiltered === 'number' && data.recordsFiltered >= 0)
                 ? data.recordsFiltered
                 : (start + returned)
-            const serverPage = returned || 1
-            const maxPage = Math.max(1, Math.ceil(total / serverPage))
+            const perPage = this._getPageSize(searchKey, page, returned, total)
+            const maxPage = Math.max(1, Math.ceil(total / perPage))
             return { comics, maxPage }
         },
         loadNext: async (keyword, options, next) => {
@@ -341,6 +465,9 @@ class Lanraragi extends ComicSource {
             }
             if (!folderId || String(folderId) === '-1') {
                 throw 'Invalid folder id'
+            }
+            if (this._isTankId(comicId)) {
+                throw 'Tankoubon（分组）不支持直接收藏，请收藏分组内的单独档案'
             }
             const base = (this.baseUrl || '').replace(/\/$/, '')
             const url = `${base}/api/categories/${folderId}/${comicId}`
@@ -414,21 +541,52 @@ class Lanraragi extends ComicSource {
 
     comic = {
         loadInfo: async (id) => {
-            const url = `${this.baseUrl}/api/archives/${id}/metadata`
-            const res = await Network.get(url, this.headers)
-            if (res.status !== 200) throw `Invalid status code: ${res.status}`
-            const data = JSON.parse(res.body)
-            const cover = `${this.baseUrl}/api/archives/${id}/thumbnail`
-                let flatTags = data.tags ? data.tags.split(',').map(t=>t.trim()).filter(Boolean) : []
-                const rating = flatTags.find(t=>t.startsWith('rating:'))
-                if (rating) flatTags = flatTags.filter(t=>!t.startsWith('rating:'))
+            const base = this._base()
+            const isTank = this._isTankId(id)
+            let data = {}
+            let members = []
+            let summary = ''
+            let flatTags = []
+            let pages = 0
 
-                let uploadTime = null
-                const dateTag = flatTags.find(t => t.startsWith('date_added:'))
-                if (dateTag) {
-                    uploadTime = dateTag.slice('date_added:'.length).trim()
-                    flatTags = flatTags.filter(t => !t.startsWith('date_added:'))
+            if (isTank) {
+                data = await this._getTankFull(id)
+                members = await this._collectTankArchives(id, null, data)
+                const tagSet = []
+                for (const t of this._tagsToArray(data.tags)) tagSet.push(t)
+                for (const m of members) {
+                    for (const t of this._tagsToArray(m.tags)) tagSet.push(t)
                 }
+                flatTags = []
+                for (const t of tagSet) {
+                    if (flatTags.indexOf(t) < 0) flatTags.push(t)
+                }
+                for (const m of members) pages += Number(m.pagecount) || 0
+                summary = data.summary || ''
+                if (!summary && members.length > 0) {
+                    summary = '收录 ' + members.length + ' 个档案：' + members.map(m => m.title || m.filename || m.arcid).join(' / ')
+                }
+            } else {
+                data = await this._getJson(`${base}/api/archives/${encodeURIComponent(id)}/metadata`)
+                flatTags = this._tagsToArray(data.tags)
+                pages = Number(data.pagecount) || 0
+                summary = data.summary || ''
+            }
+
+            const cover = this._coverUrl(id)
+            const rating = flatTags.find(t => t.startsWith('rating:'))
+            if (rating) flatTags = flatTags.filter(t => !t.startsWith('rating:'))
+
+            let uploadTime = null
+            const dated = flatTags.filter(t => t.startsWith('date_added:'))
+            if (dated.length > 0) {
+                for (const t of dated) {
+                    const v = t.slice('date_added:'.length).trim()
+                    if (!v) continue
+                    if (uploadTime === null || Number(v) < Number(uploadTime)) uploadTime = v
+                }
+                flatTags = flatTags.filter(t => !t.startsWith('date_added:'))
+            }
 
                 const nsMap = new Map();
                 const nonNs = []
@@ -449,8 +607,8 @@ class Lanraragi extends ComicSource {
                     tagsObj[k] = v
                 }
                 tagsObj['Tags'] = nonNs
-                tagsObj['Pages'] = [String(data.pagecount)]
-                tagsObj['Extension'] = [data.extension]
+                tagsObj['Pages'] = [String(isTank ? pages : (data.pagecount || pages))]
+                tagsObj['Extension'] = [isTank ? '.tank' : data.extension]
 
                 const urlEntries = []
                 const skipKeys = new Set(['Extension', 'Pages'])
@@ -477,7 +635,6 @@ class Lanraragi extends ComicSource {
                     tagsObj[key] = keep
                 }
 
-                let summary = data.summary || ''
                 if (urlEntries.length) {
                     if (summary) summary += '\n'
                     summary += '关联：' + urlEntries.join(', ')
@@ -485,8 +642,9 @@ class Lanraragi extends ComicSource {
 
                 let isFavorite = false
                 let folders = []
+                if (!isTank) {
                 try {
-                    const catUrl = `${this.baseUrl}/api/archives/${id}/categories`
+                    const catUrl = `${base}/api/archives/${encodeURIComponent(id)}/categories`
                     const catRes = await Network.get(catUrl, this.headers)
                     if (catRes.status === 200) {
                         let catData = []
@@ -511,15 +669,16 @@ class Lanraragi extends ComicSource {
                         }
                     }
                 } catch (_) { /* ignore category detection errors */ }
+                }
 
-                const chapters = new Map(); chapters.set(id, data.title || 'Local manga')
+                const chapters = new Map(); chapters.set(id, isTank ? (data.name || id) : (data.title || 'Local manga'))
                 let stars = this._toStarsFromValue((rating ? rating.replace('rating:', '') : null))
                 if (stars === null || stars === undefined) stars = 0
 
-                const detailUrl = `${this.baseUrl}/view/${id}`;
+                const detailUrl = isTank ? `${base}/reader?id=${encodeURIComponent(id)}` : `${base}/view/${encodeURIComponent(id)}`
 
                 return {
-                    title: data.title || data.filename || id,
+                    title: isTank ? (data.name || id) : (data.title || data.filename || id),
                     cover,
                     description: summary,
                     uploadTime: uploadTime,
@@ -532,13 +691,23 @@ class Lanraragi extends ComicSource {
                 }
         },
         loadThumbnails: async (id, next) => {
-            const metaUrl = `${this.baseUrl}/api/archives/${id}/metadata`
-            const res = await Network.get(metaUrl, this.headers)
-            if (res.status !== 200) throw `Invalid status code: ${res.status}`
-            const data = JSON.parse(res.body)
-            const pagecount = data.pagecount || 1
+            const base = this._base()
             const thumbnails = []
-            for (let i = 1; i <= pagecount; i++) thumbnails.push(`${this.baseUrl}/api/archives/${id}/thumbnail?page=${i}`)
+            if (this._isTankId(id)) {
+                const members = await this._collectTankArchives(id)
+                for (const m of members) {
+                    const pagecount = Number(m.pagecount) || 0
+                    for (let i = 1; i <= pagecount; i++) {
+                        thumbnails.push(`${base}/api/archives/${encodeURIComponent(m.arcid)}/thumbnail?page=${i}`)
+                    }
+                }
+                return { thumbnails, next: null }
+            }
+            const data = await this._getJson(`${base}/api/archives/${encodeURIComponent(id)}/metadata`)
+            const pagecount = data.pagecount || 1
+            for (let i = 1; i <= pagecount; i++) {
+                thumbnails.push(`${base}/api/archives/${encodeURIComponent(id)}/thumbnail?page=${i}`)
+            }
             return { thumbnails, next: null }
         },
         starRating: async (id, rating) => {
@@ -546,7 +715,24 @@ class Lanraragi extends ComicSource {
             if (!hdrs || Object.keys(hdrs).length === 0) {
                 throw 'API token required to submit rating'
             }
-            const metaUrl = `${this.baseUrl}/api/archives/${id}/metadata`
+            const base = this._base()
+
+            if (this._isTankId(id)) {
+                const tank = await this._getJson(`${base}/api/tankoubons/${encodeURIComponent(id)}`)
+                let tagsArr = this._tagsToArray(tank.tags)
+                tagsArr = tagsArr.filter(t => !(typeof t === 'string' && t.toLowerCase().startsWith('rating:')))
+                if (rating > 0) tagsArr.push(`rating:${'⭐'.repeat(rating / 2)}`)
+                const body = JSON.stringify({ metadata: { tags: tagsArr.join(', ') } })
+                const putRes = await Network.put(
+                    `${base}/api/tankoubons/${encodeURIComponent(id)}`,
+                    Object.assign({}, hdrs, { 'Content-Type': 'application/json' }),
+                    body
+                )
+                if (putRes.status !== 200 && putRes.status !== 204) throw `Invalid status code: ${putRes.status}`
+                return 'ok'
+            }
+
+            const metaUrl = `${base}/api/archives/${encodeURIComponent(id)}/metadata`
             const getRes = await Network.get(metaUrl, hdrs)
             if (getRes.status !== 200) throw `Invalid status code: ${getRes.status}`
             let data = {}
@@ -560,23 +746,32 @@ class Lanraragi extends ComicSource {
             }
             const tagsStr = tagsArr.join(', ')
             const body = `tags=${encodeURIComponent(tagsStr)}`
-            const putUrl = `${this.baseUrl}/api/archives/${id}/metadata`
+            const putUrl = `${base}/api/archives/${encodeURIComponent(id)}/metadata`
             const putRes = await Network.put(putUrl, Object.assign({}, hdrs, { 'Content-Type': 'application/x-www-form-urlencoded' }), body)
             if (putRes.status !== 200 && putRes.status !== 204) throw `Invalid status code: ${putRes.status}`
             return 'ok'
         },
         loadEp: async (comicId, epId) => {
-            const base = (this.baseUrl || '').replace(/\/$/, '')
-            const url = `${base}/api/archives/${comicId}/files?force=false`
-            const res = await Network.get(url, this.headers)
-            if (res.status !== 200) throw `Invalid status code: ${res.status}`
-            const data = JSON.parse(res.body)
-            const images = (data.pages || []).map(p => {
-                if (!p) return null
-                const s = String(p)
-                if (/^https?:\/\//i.test(s)) return s
-                return `${base}${s.startsWith('/') ? s : '/' + s}`
-            }).filter(Boolean)
+            const base = this._base()
+            let archiveIds = [comicId]
+            if (this._isTankId(comicId)) {
+                const members = await this._collectTankArchives(comicId)
+                archiveIds = members.map(m => m.arcid).filter(Boolean)
+            }
+            const images = []
+            for (const aid of archiveIds) {
+                let data
+                try {
+                    data = await this._getJson(`${base}/api/archives/${encodeURIComponent(aid)}/files?force=false`)
+                } catch (e) {
+                    throw `章节加载失败 (${aid}): ${e}`
+                }
+                const pages = Array.isArray(data.pages) ? data.pages : []
+                for (const p of pages) {
+                    const u = this._resolvePageUrl(p)
+                    if (u) images.push(u)
+                }
+            }
             return { images }
         },
         onImageLoad: (url, comicId, epId) => {
@@ -598,7 +793,11 @@ class Lanraragi extends ComicSource {
             domains: ['lrr.tvc-16.science', 'localhost', '127.0.0.1'],
             linkToId: (url) => {
                 let path = url.replace(/^https?:\/\/[^\/]+/, '');
-                let match = path.match(/[\/\?&]view[=\/]([^\/\&\?]+)/);
+                let match = path.match(/[\/\?&]tankoubons\/(TANK_\d+)/);
+                if (match) return match[1];
+                match = path.match(/[?&]id=(TANK_\d+)/);
+                if (match) return match[1];
+                match = path.match(/[\/\?&]view[=\/]([^\/\&\?]+)/);
                 if (match) return match[1];
                 match = path.match(/\/archives?\/([^\/\&\?]+)/);
                 if (match) return match[1];
