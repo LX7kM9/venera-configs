@@ -50,15 +50,15 @@ class UpdateNoticeSource extends ComicSource {
     updateConfig = {
         // 版本清单（数组），按顺序尝试
         indexUrls: [
+            "https://raw.githubusercontent.com/LX7kM9/venera-configs/refs/heads/main/index.json",
             "https://ghfast.top/https://raw.githubusercontent.com/LX7kM9/venera-configs/refs/heads/main/index.json",
             "https://cdn.jsdelivr.net/gh/LX7kM9/venera-configs/refs/heads/@main/index.json",
-            "https://raw.githubusercontent.com/LX7kM9/venera-configs/refs/heads/main/index.json",
         ],
         // 更新说明清单（对象），按顺序尝试；拉不到不影响版本检查
         changelogUrls: [
+            "https://raw.githubusercontent.com/LX7kM9/venera-configs/refs/heads/main/changelog.json",
             "https://ghfast.top/https://raw.githubusercontent.com/LX7kM9/venera-configs/refs/heads/main/changelog.json",
             "https://cdn.jsdelivr.net/gh/LX7kM9/venera-configs/refs/heads/@main/changelog.json",
-            "https://raw.githubusercontent.com/LX7kM9/venera-configs/refs/heads/main/changelog.json",
         ],
         // 单次请求超时
         timeoutMs: 6000,
