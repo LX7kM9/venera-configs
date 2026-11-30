@@ -2,7 +2,7 @@ class Zaimanhua extends ComicSource {
   // 基础信息
   name = "再漫画";
   key = "zaimanhua";
-  version = "1.3.1";   // 修复手动签到空 body 被服务端断连、已签到时误报网络错误；签到接口多域名降级；标题文案还原
+  version = "1.3.2";   // 打开 App（源 init）即自动签到，不再依赖进发现页/看漫画
   minAppVersion = "1.0.0";
   url =
     "https://cdn.jsdelivr.net/gh/LX7kM9/venera-configs@main/zaimanhua.js";
@@ -13,6 +13,23 @@ class Zaimanhua extends ComicSource {
       "User-Agent": "Mozilla/5.0 (Linux; Android) Mobile",
       "authorization": `Bearer ${this.loadData("token") || ""}`,
     };
+    // 打开 App 就签到：Venera 在 App 启动/源重新加载时会调用一次 init()，
+    // 这里延迟几秒后台跑一次（等网络就绪），不依赖是否进入发现页或看漫画。
+    // 今天已签过（lastSign=今天）时直接跳过，连状态请求都不发。
+    const self = this;
+    const kick = async () => {
+      try {
+        if (!self.isLogged) return;
+        if (!self.loadSetting("signTask")) return;
+        if (self._signCheckedDay === self.localDate()) return;
+        if (self.loadData("lastSign") === self.localDate()) return;
+        await self.signTask();
+      } catch (e) {
+        console.log("[签到] 启动自动签到异常:", e);
+      }
+    };
+    // 个别精简版 JS 环境没有 setTimeout，此时不排程（进页面时 buildUrl 仍会触发签到）
+    if (typeof setTimeout === "function") setTimeout(kick, 3000);
   }
 
   // 构建 URL
@@ -710,7 +727,7 @@ class Zaimanhua extends ComicSource {
 
   settings = {
     signTask: {
-      title: "每日签到（自动）",
+      title: "每日签到（打开 App 自动签）",
       type: "switch",
       default: false,
     },
