@@ -52,7 +52,7 @@ function asText(value) {
 class Novelia extends ComicSource {
   name = "轻小说机翻机器人";
   key = "novelia";
-  version = "0.9.0";
+  version = "1.1.4";
   minAppVersion = "1.6.3";
   url = "https://cdn.jsdelivr.net/gh/LX7kM9/venera-configs@main/novelia.js";
 
@@ -159,6 +159,11 @@ class Novelia extends ComicSource {
         { value: "jp", text: "日文标题" },
       ],
     },
+    showR18: {
+      title: "显示 R18 内容（关闭时：文库按游客过滤 R18、网络小说只取一般向；R18 分类点进去会提示已关闭）",
+      type: "switch",
+      default: false,
+    },
     favSort: {
       title: "网络收藏夹排序（文库和网络共用）",
       type: "select",
@@ -226,6 +231,13 @@ class Novelia extends ComicSource {
           "【网络】",
           "· 连不上（报「连接失败 / 被拦截」）时，把「接入方式」改成「代理」，填反代地址。",
           "· 反代根路径填 https://xxx.com，挂子路径填 https://xxx.com/novelia。",
+          "",
+          "【R18】",
+          "当前开关：" + (this.showR18() ? "开" : "关"),
+          "· 关闭时：文库列表用「游客身份」请求（服务端过滤 R18，登录状态不受影响）；网络小说只取一般向，并按标签剔除 R18 作品（R18 / R-18 / 成人向 / 18禁 / adult / エロ 都算）。",
+          "· 关闭时打开 R18 作品的详情页会被拦下，提示去设置里开启。",
+          "· 分类页的 R18 入口无法按开关隐藏（Venera 在读取设置之前就解析了分类页），关闭时点进去会提示「已关闭」。",
+          "· 开关即时生效，不需要重载源。",
           "",
           "【收藏】",
           "· 「文件夹 → 网络 → 轻小说机翻机器人」是站点收藏夹，文库和网络分开，排序在源设置里调。",
@@ -394,8 +406,11 @@ class Novelia extends ComicSource {
 
   async requestRaw(path, params, options) {
     const url = this.buildUrl(path, params);
+    const headers = this.headers((options && options.referer) || this.origin() + "/");
+    // guest=true：这次请求不带 Authorization，服务端按游客过滤（用于隐藏 R18）
+    if (options && options.guest) delete headers.Authorization;
     try {
-      return await Network.get(url, this.headers((options && options.referer) || this.origin() + "/"));
+      return await Network.get(url, headers);
     } catch (e) {
       throw this.describeError(e);
     }
@@ -485,7 +500,11 @@ class Novelia extends ComicSource {
         refreshed = false;
       }
       if (refreshed) {
-        res = await this.requestRaw(path, params, { noRefresh: true, referer: options && options.referer });
+        res = await this.requestRaw(path, params, {
+          noRefresh: true,
+          guest: options && options.guest,
+          referer: options && options.referer,
+        });
         status = Number(res && res.status);
       }
     }
@@ -646,11 +665,16 @@ class Novelia extends ComicSource {
 
   async loadWenkuList(page, extra) {
     const current = Math.max(1, Number(page) || 1);
+    const wanted = Number((extra && extra.level) || 0);
+    if (!this.showR18() && (wanted === 5 || wanted === 6)) {
+      throw "R18 内容已关闭：请到源设置里打开「显示 R18 内容」";
+    }
     const params = { page: current - 1, pageSize: PAGE_SIZE, level: 0 };
     Object.keys(extra || {}).forEach(function (key) {
       params[key] = extra[key];
     });
-    const data = await this.requestJson("/wenku", params);
+    // 关闭 R18 时用游客身份请求：服务端会把 R18 过滤掉，同时保住「全部」分类
+    const data = await this.requestJson("/wenku", params, { guest: !this.showR18() });
     const items = Array.isArray(data.items) ? data.items : [];
     const comics = items.map(function (it) {
       return new Comic({
@@ -672,12 +696,19 @@ class Novelia extends ComicSource {
     let providers = extraParams.providers;
     delete extraParams.providers;
     if (!providers || !providers.length) providers = PROVIDERS.map(function (p) { return p[0]; });
+    const self = this;
     const pairs = [];
     providers.forEach(function (id) {
       pairs.push(["provider", id]);
     });
     ["level", "type", "translate", "sort"].forEach(function (key) {
-      pairs.push([key, extraParams[key] === undefined ? 0 : extraParams[key]]);
+      let value = extraParams[key] === undefined ? 0 : extraParams[key];
+      // 关闭 R18 时强制只看一般向（level=1）
+      if (key === "level" && !self.showR18()) {
+        const lv = Number(value);
+        if (!lv || lv === 0 || lv === 2) value = 1;
+      }
+      pairs.push([key, value]);
       delete extraParams[key];
     });
     ["query"].forEach(function (key) {
@@ -687,7 +718,16 @@ class Novelia extends ComicSource {
     pairs.push(["page", current - 1]);
     pairs.push(["pageSize", PAGE_SIZE]);
     const data = await this.requestJsonRaw("/novel", pairs);
-    const items = Array.isArray(data.items) ? data.items : [];
+    let items = Array.isArray(data.items) ? data.items : [];
+    // 关闭 R18 时再兜一层：按 attentions/keywords 里的 R18 标记过滤（接口的 level 过滤不一定生效）
+    if (!this.showR18()) {
+      items = items.filter(function (it) {
+        const marks = []
+          .concat(Array.isArray(it.attentions) ? it.attentions : [])
+          .concat(Array.isArray(it.keywords) ? it.keywords : []);
+        return !marks.some(function (m) { return self.isR18Tag(m); });
+      });
+    }
     const comics = items.map(function (it) {
       const provider = asText(it.provider || it.providerId || "");
       const novelId = asText(it.novelId || it.id || "");
@@ -801,16 +841,6 @@ class Novelia extends ComicSource {
       },
     ],
   };
-
-  commentSite(comicId) {
-    const raw = asText(comicId);
-    if (raw.indexOf("n:") === 0) {
-      const ref = this.providerOf(raw.slice(2));
-      return ref ? "web-" + ref.provider + "-" + ref.novel : "";
-    }
-    const wenkuId = raw.replace(/^w:/, "");
-    return wenkuId ? "wenku-" + wenkuId : "";
-  }
 
   // ---------- 下载 ----------
 
@@ -958,6 +988,27 @@ class Novelia extends ComicSource {
         return self.origin() + "/robots.txt#novelia-text-v1=" + tag + "." + index;
       }),
     };
+  }
+
+  isR18Tag(value) {
+    const text = String(value == null ? "" : value).toUpperCase().replace(/[-_\s]/g, "");
+    if (!text) return false;
+    if (text.indexOf("R18") >= 0) return true;
+    if (text.indexOf("成人向") >= 0) return true;
+    if (text.indexOf("18禁") >= 0) return true;
+    if (text.indexOf("ADULT") >= 0) return true;
+    if (text.indexOf("エロ") >= 0) return true;
+    if (text === "ERO" || text === "NSFW") return true;
+    return false;
+  }
+
+  showR18() {
+    try {
+      const value = this.loadSetting("showR18");
+      return value === true || value === 1 || String(value) === "true" || String(value) === "1";
+    } catch (e) {
+      return false;
+    }
   }
 
   favoredSort() {
@@ -1195,6 +1246,9 @@ class Novelia extends ComicSource {
   async loadWenkuInfo(wenkuId) {
     if (!/^[0-9a-f]{24}$/i.test(wenkuId)) throw "文库 ID 无效";
     const book = await this.requestJson("/wenku/" + wenkuId);
+    if (!this.showR18() && this.isR18Tag(book.level)) {
+      throw "这本书是 R18（分级：" + asText(book.level) + "）。\n要查看请到源设置里打开「显示 R18 内容」。";
+    }
     const title = asText(book.titleZh || book.title) || wenkuId;
     const jp = asText(book.title);
     const authors = Array.isArray(book.authors) ? book.authors.filter(Boolean) : [];
@@ -1294,6 +1348,15 @@ class Novelia extends ComicSource {
     const novel = await this.requestJson("/novel/" + ref.provider + "/" + ref.novel);
     const title = asText(novel.titleZh || novel.titleJp) || ref.novel;
     const groups = this.tocGroups(novel, ref.provider, ref.novel);
+    const self = this;
+    if (!this.showR18()) {
+      const marks = []
+        .concat(Array.isArray(novel.attentions) ? novel.attentions : [])
+        .concat(Array.isArray(novel.keywords) ? novel.keywords : []);
+      if (marks.some(function (m) { return self.isR18Tag(m); })) {
+        throw "这本书带 R18 标记。\n要查看请到源设置里打开「显示 R18 内容」。";
+      }
+    }
     const authors = Array.isArray(novel.authors)
       ? novel.authors.map(function (a) {
           return asText((a && a.name) || a);
