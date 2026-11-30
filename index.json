@@ -1,5 +1,19 @@
 [
     {
+        "name": "源更新提醒",
+        "fileName": "update.js",
+        "key": "update_notice",
+        "version": "1.0.9",
+        "description": "防止遗漏漫画源更新而产生的漫画源，可以在打开软件之后几秒内以弹窗的形式提醒有什么漫画源需要更新，如果不喜欢可以在这个漫画源的设置里关掉，也可以不下载"
+    },
+    {
+        "name": "测试源",
+        "fileName": "test.js",
+        "key": "test",
+        "version": "1.1.0",
+        "description": "用作更新提醒测试的测试源"
+    },
+    {
         "name": "瓜子漫画",
         "fileName": "guazi_manhua.js",
         "key": "guazimanhua",
