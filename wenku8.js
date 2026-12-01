@@ -44,6 +44,11 @@ const TAG_GROUPS = [
   },
 ];
 
+// 解析阶段（_parseSettings）不能调用 loadSetting / loadData，否则 App 的消息处理器会空指针。
+// SETTINGS_READY 在 init 里延后置位，之后 settings 的 getter 才去读设置。
+let SETTINGS_READY = false;
+let INIT_STARTED = false;
+
 const S2T_MAP = (function () {
   const map = new Map();
   for (let i = 0; i < S2T_JT.length; i++) {
@@ -249,7 +254,7 @@ function posterUrl(aid) {
 class Wenku8 extends ComicSource {
   name = "轻小说文库";
   key = "wenku8";
-  version = "2.4.0";
+  version = "2.4.1";
   minAppVersion = "1.6.3";
   url = "https://cdn.jsdelivr.net/gh/LX7kM9/venera-configs@main/wenku8.js";
 
@@ -690,8 +695,10 @@ class Wenku8 extends ComicSource {
     }
     if (mode === "auto") {
       if (gained && gained > 0) {
+        this.saveData("sign_notified", today);
         UI.showMessage("轻小说文库签到：" + today + "，+" + gained + " 积分");
-      } else if (this.loadSetting("signNotifyAlready") === true) {
+      } else if (this.loadSetting("signNotifyAlready") === true && this.loadData("sign_notified") !== today) {
+        this.saveData("sign_notified", today);
         UI.showMessage("轻小说文库：今日已签到（" + today + "）");
       }
     }
@@ -700,28 +707,36 @@ class Wenku8 extends ComicSource {
 
   // 自动签到：每天第一次打开源时后台跑一次
   init() {
+    if (INIT_STARTED) return;
+    INIT_STARTED = true;
     const self = this;
-    (async function () {
-      try {
-        if (self.loadSetting("signAuto") !== true) return;
-        const today = todayKey();
-        if (self.loadData("sign_date") === today) {
-          // 今天已经签过：默认也给一句提示，可在设置里关掉
-          if (self.loadSetting("signNotifyAlready") === true) {
-            await sleep(2500);
-            UI.showMessage("轻小说文库：今日已签到（" + today + "）");
+    setTimeout(function () {
+      SETTINGS_READY = true;
+      (async function () {
+        try {
+          if (self.loadSetting("signAuto") !== true) return;
+          const today = todayKey();
+          const notifyAlready = self.loadSetting("signNotifyAlready") === true;
+
+          if (self.loadData("sign_date") === today) {
+            // 今天已经签过：每天只补一次提示（否则 App 每次初始化源都会弹）
+            if (notifyAlready && self.loadData("sign_notified") !== today) {
+              await sleep(2500);
+              self.saveData("sign_notified", today);
+              UI.showMessage("轻小说文库：今日已签到（" + today + "）");
+            }
+            return;
           }
-          return;
-        }
-        if (self.loadData("sign_attempt") === today) return;
-        await sleep(2500);
-        if (!(await self.loggedIn())) return;
-        await self.doSign("auto");
-      } catch (e) {}
-    })();
+          if (self.loadData("sign_attempt") === today) return;
+          await sleep(2500);
+          if (!(await self.loggedIn())) return;
+          await self.doSign("auto");
+        } catch (e) {}
+      })();
+    }, 1200);
   }
 
-  // ---------- 账号 ----------
+  // ---------- 账号 ----------  // ---------- 账号 ----------
 
   loginKeep() {
     const v = String(this.loadSetting("loginKeep") || "2592000");
@@ -1706,6 +1721,7 @@ class Wenku8 extends ComicSource {
   // venera 每次打开设置页都会重新求值 source.settings（getSettingsDynamic），
   // 所以用 getter 实现「调试模式关闭时隐藏两个抓取工具」，默认关闭。
   get settings() {
+    if (!SETTINGS_READY) return this._settingsAll;   // 解析阶段：不碰 App API
     let debug = false;
     try { debug = this.loadSetting("debugMode") === true; } catch (e) {}
     if (debug) return this._settingsAll;
