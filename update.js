@@ -32,7 +32,7 @@
  *   版本对不上就当作没有说明，宁缺毋滥。
  */
 
-console.log("[源更新提醒] v1.0.9 loaded");
+console.log("[源更新提醒] v1.1.0 loaded");
 
 class UpdateNoticeSource extends ComicSource {
     // 兜底：万一某些内核没按预期初始化类字段，至少保证 comic 存在
@@ -43,7 +43,7 @@ class UpdateNoticeSource extends ComicSource {
 
     name = "源更新提醒"
     key = "update_notice"
-    version = "1.0.9"
+    version = "1.1.0"
     minAppVersion = "1.0.0"
     url = "https://cdn.jsdelivr.net/gh/LX7kM9/venera-configs@main/update.js"
 
@@ -64,6 +64,9 @@ class UpdateNoticeSource extends ComicSource {
         timeoutMs: 6000,
         // 启动后延迟多久检查：等其它源都注册完
         startDelayMs: 4000,
+        // 两次自动检查的最小间隔：防止「启动 + 数据同步/安装源触发的 reload」
+        // 把 init 跑两遍、弹两次窗
+        checkCooldownMs: 60000,
         // 每个源最多显示多少字说明；0 = 不限制
         maxNotesLength: 240,
     };
@@ -94,9 +97,24 @@ class UpdateNoticeSource extends ComicSource {
         setTimeout(() => {
             this._resetStaleState();
             if (!this._noticeEnabled()) return;
+            if (this._recentlyChecked()) {
+                console.log("[源更新提醒] 刚检查过，跳过本次重复触发");
+                return;
+            }
             this.checkAndNotify(false)
                 .catch(e => console.warn("源更新提醒：检查失败", e));
         }, delay);
+    }
+
+    // 启动时可能解析两次（启动扫描 + 数据同步/安装源后的 reload），
+    // 每次都会跑 init，这里用时间戳压掉重复触发
+    _recentlyChecked() {
+        try {
+            const last = Number(this.loadData('lastCheckAt')) || 0;
+            return Date.now() - last < (Number(this.updateConfig.checkCooldownMs) || 60000);
+        } catch (e) {
+            return false;
+        }
     }
 
     // 插件升级后清掉旧版本留下的「已提醒」记录，
@@ -127,6 +145,10 @@ class UpdateNoticeSource extends ComicSource {
     // manual = true 时：忽略提醒间隔，且没有更新也提示一下
     async checkAndNotify(manual) {
         const cfg = this.updateConfig;
+        // 记录本次检查时间，供 init 的冷却判断使用（手动检查也要记）
+        try {
+            this.saveData('lastCheckAt', Date.now());
+        } catch (e) {}
 
         // 两个文件并发拉；changelog 失败不阻塞版本检查
         const [index, changelog] = await Promise.all([

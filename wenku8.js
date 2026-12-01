@@ -249,7 +249,7 @@ function posterUrl(aid) {
 class Wenku8 extends ComicSource {
   name = "轻小说文库";
   key = "wenku8";
-  version = "2.3.1";
+  version = "2.4.0";
   minAppVersion = "1.6.3";
   url = "https://cdn.jsdelivr.net/gh/LX7kM9/venera-configs@main/wenku8.js";
 
@@ -689,7 +689,11 @@ class Wenku8 extends ComicSource {
       lines.push("当前积分：" + after + (before !== null && before !== after ? "（刷新前 " + before + "）" : ""));
     }
     if (mode === "auto") {
-      UI.showMessage("轻小说文库签到：" + today + (gained ? "，+" + gained + " 积分" : " 已完成"));
+      if (gained && gained > 0) {
+        UI.showMessage("轻小说文库签到：" + today + "，+" + gained + " 积分");
+      } else if (this.loadSetting("signNotifyAlready") === true) {
+        UI.showMessage("轻小说文库：今日已签到（" + today + "）");
+      }
     }
     return { lines: lines, gained: gained, points: after };
   }
@@ -700,7 +704,16 @@ class Wenku8 extends ComicSource {
     (async function () {
       try {
         if (self.loadSetting("signAuto") !== true) return;
-        if (self.loadData("sign_date") === todayKey() || self.loadData("sign_attempt") === todayKey()) return;
+        const today = todayKey();
+        if (self.loadData("sign_date") === today) {
+          // 今天已经签过：默认也给一句提示，可在设置里关掉
+          if (self.loadSetting("signNotifyAlready") === true) {
+            await sleep(2500);
+            UI.showMessage("轻小说文库：今日已签到（" + today + "）");
+          }
+          return;
+        }
+        if (self.loadData("sign_attempt") === today) return;
         await sleep(2500);
         if (!(await self.loggedIn())) return;
         await self.doSign("auto");
@@ -1414,6 +1427,11 @@ class Wenku8 extends ComicSource {
       type: "switch",
       default: true,
     },
+    signNotifyAlready: {
+      title: "已签到也提示（弹窗告知今天已经签过）",
+      type: "switch",
+      default: true,
+    },
     signNow: {
       title: "手动签到",
       type: "callback",
@@ -1665,6 +1683,7 @@ class Wenku8 extends ComicSource {
           "",
           "【签到】站点规则是「每天登录 +1 积分」。自动签到会在每天首次打开源时访问一次首页并刷新积分；",
           "手动签到随时点；签到状态可看今日是否已签、积分/经验/等级/头衔。",
+          "自动签到发现今天已经签过时，默认也会弹一句「今日已签到」；不想看可在设置里关掉「已签到也提示」。",
           "",
           "【评论】详情页「评论」= 站点的书评（标题 + 正文），每页 20 条，逐条抓正文，首次约 3–6 秒。",
           "发评论：第一行当标题（≤60 字），其余行当正文（≤4000 字）；只写一行不换行时，标题和正文都用这一行。",

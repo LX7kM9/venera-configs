@@ -2,7 +2,7 @@ class Zaimanhua extends ComicSource {
   // 基础信息
   name = "再漫画";
   key = "zaimanhua";
-  version = "1.3.2";   // 打开 App（源 init）即自动签到，不再依赖进发现页/看漫画
+  version = "1.3.3";   // 打开 App 自动签到；若今天已在别处签过，首次发现时弹一次「今天已签到」提示（可关）
   minAppVersion = "1.0.0";
   url =
     "https://cdn.jsdelivr.net/gh/LX7kM9/venera-configs@main/zaimanhua.js";
@@ -116,12 +116,6 @@ class Zaimanhua extends ComicSource {
       console.log("[签到] 查询状态失败:", e);
       return null;
     }
-  }
-
-  // 只回答“今天签了没有”，用于自动签到判定；查询失败返回 null
-  async fetchSignStatus() {
-    const st = await this.querySignStatus();
-    return st ? st.signed : null;
   }
 
   // 发起一次签到请求，返回 { errno, msg }；errno: 0=成功 1=今天已签 99=未登录
@@ -250,11 +244,16 @@ class Zaimanhua extends ComicSource {
       let done = false;
       try {
         // 1) 以服务端状态为准（本地 lastSign 可能被上一次失败误写成“已签到”）
-        const signed = await this.fetchSignStatus();
-        if (signed === true) {
+        const status = await this.querySignStatus();
+        if (status && status.signed) {
+          // 本机今天第一次发现“已经签过”（例如在另一台设备/官方 App 签的）→ 提示一次
+          const firstKnown = this.loadData("lastSign") !== today;
           this.saveData("lastSign", today);
           this._signCheckedDay = today;
           done = true;
+          if (firstKnown && this.loadSetting("signNotice") !== false) {
+            UI.showMessage(`再漫画：今天已签到（连续 ${status.continuous} 天，积分 ${status.credits}）`);
+          }
           return;
         }
 
@@ -730,6 +729,11 @@ class Zaimanhua extends ComicSource {
       title: "每日签到（打开 App 自动签）",
       type: "switch",
       default: false,
+    },
+    signNotice: {
+      title: "已签到时也提示（每天一次）",
+      type: "switch",
+      default: true,
     },
     manualSign: {
       title: "手动签到（立即签一次）",
