@@ -2,7 +2,7 @@ class Zaimanhua extends ComicSource {
   // 基础信息
   name = "再漫画";
   key = "zaimanhua";
-  version = "1.3.3";   // 打开 App 自动签到；若今天已在别处签过，首次发现时弹一次「今天已签到」提示（可关）
+  version = "1.3.4";   // 修复源重载瞬间 saveData 抛 Null check 导致「签到成功却提示失败」；本地读写全部改为安全包装
   minAppVersion = "1.0.0";
   url =
     "https://cdn.jsdelivr.net/gh/LX7kM9/venera-configs@main/zaimanhua.js";
@@ -19,10 +19,10 @@ class Zaimanhua extends ComicSource {
     const self = this;
     const kick = async () => {
       try {
-        if (!self.isLogged) return;
-        if (!self.loadSetting("signTask")) return;
+        if (!self._loggedIn()) return;
+        if (!self._getSetting("signTask")) return;
         if (self._signCheckedDay === self.localDate()) return;
-        if (self.loadData("lastSign") === self.localDate()) return;
+        if (self._getData("lastSign") === self.localDate()) return;
         await self.signTask();
       } catch (e) {
         console.log("[签到] 启动自动签到异常:", e);
@@ -61,6 +61,38 @@ class Zaimanhua extends ComicSource {
     const d = new Date();
     const p = (n) => String(n).padStart(2, "0");
     return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  }
+
+  // Venera 在「源被重载」的瞬间，桥接读写本地数据会抛
+  // "Null check operator used on a null value"（内部 ComicSource.find(key)! 为空）。
+  // 所有本地读写都走这几个安全包装：最多丢一次本地标记，绝不能把「已签到成功」变成报错。
+  _getData(key) {
+    try { return this.loadData(key); } catch (e) { return null; }
+  }
+
+  _setData(key, value) {
+    try {
+      this.saveData(key, value);
+      return true;
+    } catch (e) {
+      console.log("[再漫画] 本地数据写入被跳过（源可能正在重载）:", key);
+      // 源重载只需要几百毫秒，2 秒后补写一次
+      try {
+        const self = this;
+        if (typeof setTimeout === "function") {
+          setTimeout(() => { try { self.saveData(key, value); } catch (e2) {} }, 2000);
+        }
+      } catch (e2) {}
+      return false;
+    }
+  }
+
+  _getSetting(key) {
+    try { return this.loadSetting(key); } catch (e) { return undefined; }
+  }
+
+  _loggedIn() {
+    try { return this.isLogged === true; } catch (e) { return false; }
   }
 
   // 拉取任务中心的原始数据（签到状态、连续天数、各档奖励、当前积分都在这里）
@@ -161,7 +193,7 @@ class Zaimanhua extends ComicSource {
 
   // 手动签到：先看服务端状态（已签直接提示），否则请求一次再回显结果 + 最新状态
   async manualSignIn() {
-    if (!this.isLogged) {
+    if (!this._loggedIn()) {
       UI.showMessage("请先登录再签到");
       return;
     }
@@ -170,7 +202,7 @@ class Zaimanhua extends ComicSource {
     // 1) 先查服务端：今天已经签过就不要再去请求签到接口
     const before = await this.querySignStatus();
     if (before && before.signed) {
-      this.saveData("lastSign", today);
+      this._setData("lastSign", today);
       this._signCheckedDay = today;
       UI.showDialog(
         "再漫画 · 每日签到",
@@ -192,7 +224,7 @@ class Zaimanhua extends ComicSource {
     const after = (await this.querySignStatus()) || before;
     const signedNow = after && after.signed;
     if (result.errno === 0 || result.errno === 1 || signedNow) {
-      this.saveData("lastSign", today);
+      this._setData("lastSign", today);
       this._signCheckedDay = today;
     }
 
@@ -216,7 +248,7 @@ class Zaimanhua extends ComicSource {
 
   // 查看签到状态
   async showSignStatus() {
-    if (!this.isLogged) {
+    if (!this._loggedIn()) {
       UI.showMessage("请先登录再查看签到状态");
       return;
     }
@@ -230,8 +262,8 @@ class Zaimanhua extends ComicSource {
 
   // 每日签到（自动）：buildUrl 每次都会调用，内部做单飞与当天去重
   async signTask() {
-    if (!this.isLogged) return;
-    if (!this.loadSetting("signTask")) return;
+    if (!this._loggedIn()) return;
+    if (!this._getSetting("signTask")) return;
     const today = this.localDate();
     // 本次运行已经确认过今天的状态，不再重复请求
     if (this._signCheckedDay === today) return;
@@ -247,11 +279,11 @@ class Zaimanhua extends ComicSource {
         const status = await this.querySignStatus();
         if (status && status.signed) {
           // 本机今天第一次发现“已经签过”（例如在另一台设备/官方 App 签的）→ 提示一次
-          const firstKnown = this.loadData("lastSign") !== today;
-          this.saveData("lastSign", today);
+          const firstKnown = this._getData("lastSign") !== today;
+          this._setData("lastSign", today);
           this._signCheckedDay = today;
           done = true;
-          if (firstKnown && this.loadSetting("signNotice") !== false) {
+          if (firstKnown && this._getSetting("signNotice") !== false) {
             UI.showMessage(`再漫画：今天已签到（连续 ${status.continuous} 天，积分 ${status.credits}）`);
           }
           return;
@@ -261,7 +293,7 @@ class Zaimanhua extends ComicSource {
         const result = await this.requestSignIn();
         if (result.errno === 0 || result.errno === 1) {
           done = true;
-          this.saveData("lastSign", today);
+          this._setData("lastSign", today);
           this._signCheckedDay = today;
           if (result.errno === 0) UI.showMessage("签到成功");
         } else if (result.errno === 99) {
@@ -276,8 +308,13 @@ class Zaimanhua extends ComicSource {
           UI.showMessage(`签到失败: ${result.msg || "errno " + result.errno}`);
         }
       } catch (e) {
-        console.log("[签到] 异常:", e);
-        UI.showMessage(`签到失败: ${e.message || e}`);
+        const msg = e && e.message ? e.message : String(e || "");
+        console.log("[签到] 异常:", msg);
+        // 源重载瞬间的本地读写异常不代表签到失败（签到请求可能已经成功），静默跳过
+        if (/Null check operator|Failed to handle message|Setting not found/.test(msg)) {
+          return;
+        }
+        UI.showMessage(`签到失败: ${msg}`);
       } finally {
         if (!done) this._signAttemptAt = Date.now();
         this._signPromise = null;
