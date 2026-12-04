@@ -254,7 +254,7 @@ function posterUrl(aid) {
 class Wenku8 extends ComicSource {
   name = "轻小说文库";
   key = "wenku8";
-  version = "2.4.1";
+  version = "2.4.2";
   minAppVersion = "1.6.3";
   url = "https://cdn.jsdelivr.net/gh/LX7kM9/venera-configs@main/wenku8.js";
 
@@ -961,24 +961,6 @@ class Wenku8 extends ComicSource {
       title: "轻小说文库-动画化作品",
       type: "multiPageComicList",
       load: async (page) => await this.listPage("/modules/article/toplist.php?sort=anime&page=" + page + ""),
-    },
-    {
-      title: "轻小说文库-我的书架",
-      type: "multiPageComicList",
-      load: async (page) => {
-        const html = page === 1
-          ? await this.shelfHtml(true)
-          : await this.fetchText("/modules/article/bookcase.php?page=" + page, "/modules/article/bookcase.php");
-        if (/name="username"|登录系统|请先登录/i.test(html)) {
-          throw new Error("书架需要登录：请在源设置 → 账号里登录一次（浏览器里登录不等于 App 内登录）。");
-        }
-        const books = this.parseShelf(html);
-        if (!books.length) throw new Error("书架是空的，或站点结构变化了。");
-        const comics = books.map(function (b) {
-          return new Comic({ id: b.aid, title: b.title, cover: posterUrl(b.aid), description: b.chapter ? "最新：" + b.chapter : "" });
-        });
-        return { comics: comics, maxPage: this.maxPage(html, page) };
-      },
     },
     {
       title: "轻小说文库-完结全本",
