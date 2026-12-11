@@ -114,7 +114,7 @@ class Goda extends ComicSource {
   // 源唯一标识
   key = "goda"
 
-  version = "1.2.4"   // 改为 singlePageWithMultiPart 隐藏查看更多
+  version = "1.2.5"   // 改为 singlePageWithMultiPart 隐藏查看更多
 
   minAppVersion = "1.4.0"
 
@@ -144,11 +144,13 @@ class Goda extends ComicSource {
   }
 
   get apiUrl() {
-    return `https://${this.loadSetting("api")}/api/v2`;
+    const domain = this.loadSetting("api");
+    return `https://${domain === "api-get-v3.mgsearcher.com" ? "v2.apikk.top" : domain}/api/v2`;
   }
 
   get imageUrl() {
-    return `https://${this.loadSetting("image")}`;
+    const domain = this.loadSetting("image");
+    return `https://${domain === "t40-1-4.g-mh.online" ? "c-nd3-1.6wm.top" : domain}`;
   }
 
   get headers() {
@@ -352,7 +354,56 @@ class Goda extends ComicSource {
   }
 
   /// 单部漫画相关
+
+  getImageHeaders(url, pageUrl, siteBase) {
+    let base = typeof siteBase === "string" ? siteBase : url || "";
+    let origin = "";
+    try {
+      origin = new URL(base).origin;
+    } catch (_) {
+      origin = (base || "").replace(/\/$/, "");
+    }
+    let referer = pageUrl || (origin ? origin + "/" : base);
+    try {
+      referer = new URL(referer, origin ? origin + "/" : base).toString();
+    } catch (_) {}
+    return {
+      "User-Agent": "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Mobile Safari/537.36",
+      "Referer": referer,
+      "Origin": origin,
+      "Accept": "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
+      "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+      "Connection": "keep-alive"
+    };
+  }
+
+  getImageLoadingConfig(url, comicId, epId) {
+    let siteBase = url || "";
+    for (let key of ["baseUrl", "apiUrl", "api"]) {
+      try {
+        let value = this[key];
+        if (typeof value === "string" && /^https?:\/\//i.test(value)) {
+          siteBase = value;
+          break;
+        }
+      } catch (_) {}
+    }
+    let pageUrl = [epId, comicId].find(value => typeof value === "string" && /^https?:\/\//i.test(value)) || siteBase;
+    const headers = this.getImageHeaders(url, pageUrl, siteBase);
+    return {
+      url,
+      method: "GET",
+      headers,
+      onLoadFailed: () => ({
+        url,
+        method: "GET",
+        headers: this.getImageHeaders(url, siteBase, siteBase)
+      })
+    };
+  }
+
   comic = {
+    onImageLoad: (url, comicId, epId) => this.getImageLoadingConfig(url, comicId, epId),
     onThumbnailLoad: (url) => {
       return {
         headers: this.headers

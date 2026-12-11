@@ -18,6 +18,18 @@
     "update_notice": {
         "version": "1.1.0",
         "notes": "v1.1.0 更新内容：\n- 修复因开webdav同步而导致的单次多个弹窗提醒的问题"
+    },
+    "bilimanga": {
+        "version": "2.5.3",
+        "notes": "v2.5.3 更新内容：\n- 修复搜索报错\n- 新增avif转换接口，该接口经测试可用\n- 可使用venerax软件，该软件自带avif转换功能"
+    },
+    "goda": {
+        "version": "1.2.5",
+        "notes": "v1.2.5 更新内容：\n- 恢复旧域名兜底\n- 新增图片请求头配置和 `onImageLoad` 重试"
+    },
+    "manga_dex": {
+        "version": "2.0.0",
+        "notes": "v2.0.0 更新内容：\n- 修复4-Koma UUID错误"
     }
 }
 

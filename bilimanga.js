@@ -419,7 +419,7 @@ function prepareCaptchaImage(raw) {
   return ab;
 }
 
-const TUTORIAL_TEXT = "0. 第一次成功之后，日常怎么看\n\n**重要：看 AVIF 图片时不要开代理软件 / VPN**\n\n看章节图片时请关闭 VPN、Clash、Surge、v2ray 等代理软件。\n这些软件可能接管 127.0.0.1 或拦截本地请求，导致源到本地 8787 的 POST 失败，\n图片会一直转圈、不加载。\n如果必须开代理，请把 127.0.0.1 和 localhost 加入直连/绕过列表。\n\n**推荐：先创建一个一键启动脚本（只需做一次）**\n\n```bash\ncat > ~/start-proxy.sh <<'SH'\n#!/data/data/com.termux/files/usr/bin/bash\ntermux-wake-lock\nif ! curl -s --max-time 1 http://127.0.0.1:8787/health | grep -q ok; then\n  nohup python ~/avif-proxy-termux.py > ~/avif-proxy.log 2>&1 &\n  sleep 1\nfi\ncurl -s http://127.0.0.1:8787/health\nSH\nchmod +x ~/start-proxy.sh\n```\n\n以后每次手机重启或代理被关，只要执行：\n\n```bash\n~/start-proxy.sh\n```\n\n输出 ok 就打开 Venera 看。\n\n**情况 A：手机没重启，Termux 和代理还在跑**\n- 直接打开 Venera 看即可；\n- 想确认的话，执行 ~/start-proxy.sh，输出 ok 就正常；\n- 不需要改源设置，不需要重新导入源。\n\n**情况 B：手机重启过，或 Termux/代理被关了**\n1. 打开 Termux；\n2. 执行 ~/start-proxy.sh\n（如果脚本还没创建，先按上面的“一键启动脚本”创建一次）\n3. 看到 ok 后，打开 Venera 直接看，源设置仍然是 http://127.0.0.1:8787。\n\n如果脚本启动失败，再手动执行：\n\n```bash\n     termux-wake-lock\n     nohup python ~/avif-proxy-termux.py > ~/avif-proxy.log 2>&1 &\n     curl http://127.0.0.1:8787/health\n```\n\n**情况 C：代理在跑，但 Venera 还是不显示**\n- 先执行 ~/start-proxy.sh，确认输出 ok；\n- 如果仍不是 ok：先 pkill -f avif-proxy-termux.py，再执行 ~/start-proxy.sh；\n- 强停 Venera 再打开；\n- 看 ~/avif-proxy.log 有没有 CONVERT；\n- 确认设置是 http://127.0.0.1:8787，公共 wsrv 关闭。\n\n**不需要每次做的事：**\n- 不需要重新导入漫画源；\n- 不需要重新填 AVIF 转换服务地址；\n- 不需要 localhost.run / cloudflared 隧道；\n- 不需要公共图片代理。\n\n### 1. 原理（先看懂这个，后面不容易迷路）\n\n哔哩漫画的章节图片是 AVIF 格式，Venera 当前的 Flutter 解码器不支持 AVIF，\n所以直接看会报 \"Could not decompress image\"。\n\n最终方案分成两半：\n\n1) 漫画源（v2.3.1 及以上）用 Venera 自己的网络去图片站把 AVIF 原图取下来。\n这一步带着 App 的 Cookie/Referer，和正常看图完全一样，不会被图床拦。\n\n2) 源把 AVIF 转成 base64，POST 给手机本地 127.0.0.1:8787 的代理。\n代理只用 ffmpeg 把 AVIF 解码并重新编码成 WebP，再把 WebP 的 base64 返回。\n源解码后交给 Venera 显示。\n\n代理不访问图床，只做纯转码，所以不会遇到图床风控、Cookie、限流的问题。\n整个链路都在手机内部，不经过公网。\n\n源取 AVIF（带 App 网络）\n-> base64\n-> POST http://127.0.0.1:8787/convert\n-> 本地 ffmpeg 转 WebP\n-> base64 返回\n-> 源解码\n-> Venera 显示\n\n### 2. 准备文件\n\n需要两个文件：\n\nbilimanga.js              漫画源，版本必须是 2.3.1 及以上\navif-proxy-termux.py      本地转换代理\n\n它们通常已经在手机的“下载”目录：\n\n/storage/emulated/0/Download/bilimanga.js\n/storage/emulated/0/Download/avif-proxy-termux.py\n\n### 3. 安装 Termux\n\n#### 3.1 从 F-Droid 安装 Termux：\nhttps://f-droid.org/packages/com.termux/\n\n不要用应用商店里的旧版 Termux。\n\n#### 3.2 打开 Termux，更新软件包：\n\n```bash\n      pkg update\n      pkg upgrade -y\n```\n\n升级过程中如果出现 openssl.cnf、sources.list 之类的\n“Configuration file ... (Y/I/N/O/D/Z) [default=N]” 提示，\n直接按 N 再回车，保留现有配置即可。\n\n#### 3.3 安装 Python 和 ffmpeg：\n\n```bash\n      pkg install -y python ffmpeg curl\n```\n\n安装完成后检查：\n\n```bash\n      python --version\n      ffmpeg -version\n```\n\n能打印出版本号就说明好了。\n\n### 4. 把代理脚本放进 Termux 的家目录\n\n#### 4.1 给 Termux 存储权限：\n\n```bash\n      termux-setup-storage\n```\n\n弹出权限请求时选择“允许”。\n\n#### 4.2 复制脚本：\n\n```bash\n      cp /storage/emulated/0/Download/avif-proxy-termux.py ~/\n```\n\n#### 4.3 确认文件存在：\n\n```bash\n      ls -l ~/avif-proxy-termux.py\n```\n\n应该能看到一个约 8KB 的文件。\n\n如果提示 Permission denied：\n- 重新执行 termux-setup-storage 并允许权限；\n- 或者用文件管理器把脚本放到 Termux 能读的位置；\n- 或者用 termux-setup-storage 后从 ~/storage/downloads 复制。\n\n### 5. 启动本地代理\n\n#### 5.1 后台启动：\n\n```bash\n      nohup python avif-proxy-termux.py > ~/avif-proxy.log 2>&1 &\n```\n\n#### 5.2 验证：\n\n```bash\n      curl http://127.0.0.1:8787/health\n```\n\n返回 ok 就说明代理在监听。\n\n如果 curl 没装，也可以用手机浏览器打开：\nhttp://127.0.0.1:8787/health\n\n#### 5.3 看日志：\n\ncat ~/avif-proxy.log\n\n正常会看到：\n\nAVIF proxy (Termux) listening on http://127.0.0.1:8787\n\n```bash\n        ffmpeg: /data/data/com.termux/files/usr/bin/ffmpeg\n```\n\n#### 5.4 如果报 Address already in use：\n\n```bash\n      pkill -f avif-proxy-termux.py\n      nohup python avif-proxy-termux.py > ~/avif-proxy.log 2>&1 &\n```\n\n确保同一时间只有一个代理进程。\n\n#### 5.5 如果想前台运行看错误：\n\n```bash\n      pkill -f avif-proxy-termux.py\n      python avif-proxy-termux.py\n```\n\n终端会直接打印启动信息和错误，按 Ctrl+C 停止。\n\n### 6. 让 Termux 不被系统杀掉\n\n#### 6.1 获取 wake lock：\n\n```bash\n      termux-wake-lock\n```\n\n通知栏里应显示 wake lock held。\n\n#### 6.2 华为/安卓电池设置：\n\n设置 -> 电池 -> 应用启动管理 -> Termux\n改为“手动管理”，允许：\n自启动\n关联启动\n后台活动\n\n设置 -> 电池 -> 更多电池设置/电池优化 -> Termux\n设为“不限制”。\n\n#### 6.3 最近任务里给 Termux 加锁（下拉卡片上的锁图标），\n防止一键清理时把它杀掉。\n\n#### 6.4 不要把 Termux 从最近任务里划掉；\n代理和 SSH 都不要随便停。\n\n### 7. 安装漫画源\n\n#### 7.1 打开 Venera -> 漫画源。\n\n#### 7.2 如果之前有旧的“哔哩漫画”源，先删除，避免版本冲突。\n\n#### 7.3 导入新源：\n\n来源库/从文件导入 -> 选择\n/storage/emulated/0/Download/bilimanga.js\n\n#### 7.4 确认源版本是 2.3.1 及以上。\n\n#### 7.5 打开源的设置，填写：\n\nAVIF 转换服务地址：\nhttp://127.0.0.1:8787\n（现在默认已经填好，一般不用改；如果被清空就重新填这个）\n\n启用 AVIF 转换服务：\n打开（默认打开；关闭后上面的地址和公共图片代理都无效）\n\n注意：\n- 必须是 http，不是 https；\n- 地址是 127.0.0.1，不是 localhost；\n- 末尾不要加 /；\n- 不要填 xxxx 占位符。\n\n“使用公共图片转换 wsrv.nl”：\n关闭。\n\n其他设置（字号、主题等）按自己喜好，不影响本教程。\n\n#### 7.6 登录（可选，看 VIP/购买章节时用）\n\n在漫画源页面点“登录”，会打开 WebView 登录页；完成 Cloudflare 验证并登录后返回即可。\n登录 cookie 会自动被章节页和图片请求带上，不需要手动填 Cookie。\n\n需要注册的话，登录页里有注册入口，源里也配置了 register.php。\n\n### 8. 打开章节验证\n\n#### 8.1 重要：改完设置后，把 Venera 从最近任务里划掉，\n或者 设置 -> 应用 -> Venera -> 强行停止，\n再重新打开。否则运行中的源实例可能还在用旧地址。\n\n#### 8.2 进入《飯罪系寫真偶像毫無抵抗力!?》第 1 餐。\n\n#### 8.3 看 Termux 代理日志：\n\ncat ~/avif-proxy.log\n\n成功时会出现：\n\nCONVERT image/webp in=274493B out=...\n\n#### 8.4 同时 Venera 里应该开始显示图片，底部进度会从 1/51 往后走。\n\n#### 8.5 第一张图会稍慢（源要先下载 AVIF，再 base64，再转码），\n后面会走代理缓存，快很多。\n\n### 9. 常见问题排查\n\n#### 9.1 浏览器打开 http://127.0.0.1:8787/health 没有 ok\n\n- 代理没启动：\n\n```bash\n        ps -ef | grep avif-proxy\n```\n\n没有就重新启动。\n- 端口被占用：\n\n```bash\n        pkill -f avif-proxy-termux.py\n```\n\n再启动。\n- 启动报错：\n前台运行 python avif-proxy-termux.py 看报错。\n\n#### 9.2 代理日志没有 CONVERT\n\n- 源没有把请求发到代理：\n检查 Venera 设置里的地址是不是 http://127.0.0.1:8787；\n强停 Venera 再打开。\n- 源版本不是 2.3.1 及以上：\n重新导入 Download/bilimanga.js。\n- 代理收到请求但转码失败：\n看日志里的 CONVERT ERROR，通常是 ffmpeg 没装好。\n\n#### 9.3 CONVERT ERROR\n\n- 确认 ffmpeg 可用：\n\n```bash\n        ffmpeg -version\n```\n\n- 重新安装：\n\n```bash\n        pkg install -y ffmpeg\n```\n\n- 确认脚本是最新版（带 /convert 接口）。\n\n#### 9.4 Venera 报 502 / DioException\n\n- 强停 Venera 再打开；\n- 确认代理在 127.0.0.1:8787；\n- 确认设置里没有 https、没有末尾 /、没有空格；\n- 确认源版本 2.3.1 及以上。\n\n#### 9.5 图片还是 AVIF 报错\n\n- 说明请求没有走新代理，或者源还是旧版；\n- 检查代理日志有没有 CONVERT；\n- 强停 Venera；\n- 删除旧源，重新导入 2.3.1 及以上。\n\n#### 9.6 之前配置过 localhost.run / cloudflared / wsrv\n\n- 这些现在都不需要了；\n- 停掉 cloudflared/SSH 隧道；\n- 源地址只用 http://127.0.0.1:8787；\n- 公共 wsrv 关闭。\n\n#### 9.7 手机重启后\n\n- 重新打开 Termux；\n- termux-wake-lock；\n- nohup python avif-proxy-termux.py > ~/avif-proxy.log 2>&1 &\n- curl http://127.0.0.1:8787/health 确认 ok；\n- Venera 直接看，不用改源设置。\n\n### 10. 日常维护\n\n- Termux 保持后台；\n- wake lock 保持；\n- 电池优化设为不限制；\n- 代理日志变大时可以清空：\n\n```bash\n    > ~/avif-proxy.log\n```\n\n- 不需要时停止代理：\n\n```bash\n    pkill -f avif-proxy-termux.py\n```\n\n- 不再使用时，把源设置里的地址清空即可。\n\n### 11. 安全说明\n\n- 代理只监听 127.0.0.1，只有本机可以访问；\n- 不要在脚本里把 HOST 改成 0.0.0.0 后暴露到公网；\n- /convert 只接收本机源发来的 AVIF，不访问任意 URL；\n- 漫画图片不会经过第三方服务器。\n\n### 12. 一句话总结\n\n源用 App 的网络取 AVIF，Termux 里的 ffmpeg 只负责把 AVIF 转成 WebP，\n全程 127.0.0.1，不需要电脑、不需要隧道、不需要公共代理。\n最终设置只有一行：http://127.0.0.1:8787\n";
+const TUTORIAL_TEXT = "0. 第一次成功之后，日常怎么看\n\n**重要：看 AVIF 图片时不要开代理软件 / VPN**\n\n看章节图片时请关闭 VPN、Clash、Surge、v2ray 等代理软件。\n这些软件可能接管 127.0.0.1 或拦截本地请求，导致源到本地 8787 的 POST 失败，\n图片会一直转圈、不加载。\n如果必须开代理，请把 127.0.0.1 和 localhost 加入直连/绕过列表。\n\n**推荐：先创建一个一键启动脚本（只需做一次）**\n\n```bash\ncat > ~/start-proxy.sh <<'SH'\n#!/data/data/com.termux/files/usr/bin/bash\ntermux-wake-lock\nif ! curl -s --max-time 1 http://127.0.0.1:8787/health | grep -q ok; then\n  nohup python ~/avif-proxy-termux.py > ~/avif-proxy.log 2>&1 &\n  sleep 1\nfi\ncurl -s http://127.0.0.1:8787/health\nSH\nchmod +x ~/start-proxy.sh\n```\n\n以后每次手机重启或代理被关，只要执行：\n\n```bash\n~/start-proxy.sh\n```\n\n输出 ok 就打开 Venera 看。\n\n**情况 A：手机没重启，Termux 和代理还在跑**\n- 直接打开 Venera 看即可；\n- 想确认的话，执行 ~/start-proxy.sh，输出 ok 就正常；\n- 不需要改源设置，不需要重新导入源。\n\n**情况 B：手机重启过，或 Termux/代理被关了**\n1. 打开 Termux；\n2. 执行 ~/start-proxy.sh\n（如果脚本还没创建，先按上面的“一键启动脚本”创建一次）\n3. 看到 ok 后，打开 Venera 直接看，源设置仍然是 http://127.0.0.1:8787。\n\n如果脚本启动失败，再手动执行：\n\n```bash\n     termux-wake-lock\n     nohup python ~/avif-proxy-termux.py > ~/avif-proxy.log 2>&1 &\n     curl http://127.0.0.1:8787/health\n```\n\n**情况 C：代理在跑，但 Venera 还是不显示**\n- 先执行 ~/start-proxy.sh，确认输出 ok；\n- 如果仍不是 ok：先 pkill -f avif-proxy-termux.py，再执行 ~/start-proxy.sh；\n- 强停 Venera 再打开；\n- 看 ~/avif-proxy.log 有没有 CONVERT；\n- 确认设置是 http://127.0.0.1:8787，公共 wsrv 关闭。\n\n**不需要每次做的事：**\n- 不需要重新导入漫画源；\n- 不需要重新填 AVIF 转换服务地址；\n- 不需要 localhost.run / cloudflared 隧道；\n- 不需要公共图片代理。\n\n### 1. 原理（先看懂这个，后面不容易迷路）\n\n哔哩漫画的章节图片是 AVIF 格式。旧版/部分设备的 Venera 解码器不支持 AVIF，\n会报 \"Could not decompress image\"；新版 Venera 已经能直接显示 AVIF。\n源的策略是：优先走本地转换，转换失败时自动回退到原始 AVIF，\n支持 AVIF 的客户端会直接显示，不会再报“图床只返回 AVIF”。\n\n最终方案分成两半：\n\n1) 漫画源（v2.3.1 及以上）用 Venera 自己的网络去图片站把 AVIF 原图取下来。\n这一步带着 App 的 Cookie/Referer，和正常看图完全一样，不会被图床拦。\n\n2) 源把 AVIF 转成 base64，POST 给手机本地 127.0.0.1:8787 的代理。\n代理只用 ffmpeg 把 AVIF 解码并重新编码成 WebP，再把 WebP 的 base64 返回。\n源解码后交给 Venera 显示。\n\n代理不访问图床，只做纯转码，所以不会遇到图床风控、Cookie、限流的问题。\n整个链路都在手机内部，不经过公网。\n\n源取 AVIF（带 App 网络）\n-> base64\n-> POST http://127.0.0.1:8787/convert\n-> 本地 ffmpeg 转 WebP\n-> base64 返回\n-> 源解码\n-> Venera 显示\n\n### 2. 准备文件\n\n需要两个文件：\n\nbilimanga.js              漫画源，版本必须是 2.3.1 及以上\navif-proxy-termux.py      本地转换代理\n\n它们通常已经在手机的“下载”目录：\n\n/storage/emulated/0/Download/bilimanga.js\n/storage/emulated/0/Download/avif-proxy-termux.py\n\n### 3. 安装 Termux\n\n#### 3.1 从 F-Droid 安装 Termux：\nhttps://f-droid.org/packages/com.termux/\n\n不要用应用商店里的旧版 Termux。\n\n#### 3.2 打开 Termux，更新软件包：\n\n```bash\n      pkg update\n      pkg upgrade -y\n```\n\n升级过程中如果出现 openssl.cnf、sources.list 之类的\n“Configuration file ... (Y/I/N/O/D/Z) [default=N]” 提示，\n直接按 N 再回车，保留现有配置即可。\n\n#### 3.3 安装 Python 和 ffmpeg：\n\n```bash\n      pkg install -y python ffmpeg curl\n```\n\n安装完成后检查：\n\n```bash\n      python --version\n      ffmpeg -version\n```\n\n能打印出版本号就说明好了。\n\n### 4. 把代理脚本放进 Termux 的家目录\n\n#### 4.1 给 Termux 存储权限：\n\n```bash\n      termux-setup-storage\n```\n\n弹出权限请求时选择“允许”。\n\n#### 4.2 复制脚本：\n\n```bash\n      cp /storage/emulated/0/Download/avif-proxy-termux.py ~/\n```\n\n#### 4.3 确认文件存在：\n\n```bash\n      ls -l ~/avif-proxy-termux.py\n```\n\n应该能看到一个约 8KB 的文件。\n\n如果提示 Permission denied：\n- 重新执行 termux-setup-storage 并允许权限；\n- 或者用文件管理器把脚本放到 Termux 能读的位置；\n- 或者用 termux-setup-storage 后从 ~/storage/downloads 复制。\n\n### 5. 启动本地代理\n\n#### 5.1 后台启动：\n\n```bash\n      nohup python avif-proxy-termux.py > ~/avif-proxy.log 2>&1 &\n```\n\n#### 5.2 验证：\n\n```bash\n      curl http://127.0.0.1:8787/health\n```\n\n返回 ok 就说明代理在监听。\n\n如果 curl 没装，也可以用手机浏览器打开：\nhttp://127.0.0.1:8787/health\n\n#### 5.3 看日志：\n\ncat ~/avif-proxy.log\n\n正常会看到：\n\nAVIF proxy (Termux) listening on http://127.0.0.1:8787\n\n```bash\n        ffmpeg: /data/data/com.termux/files/usr/bin/ffmpeg\n```\n\n#### 5.4 如果报 Address already in use：\n\n```bash\n      pkill -f avif-proxy-termux.py\n      nohup python avif-proxy-termux.py > ~/avif-proxy.log 2>&1 &\n```\n\n确保同一时间只有一个代理进程。\n\n#### 5.5 如果想前台运行看错误：\n\n```bash\n      pkill -f avif-proxy-termux.py\n      python avif-proxy-termux.py\n```\n\n终端会直接打印启动信息和错误，按 Ctrl+C 停止。\n\n### 6. 让 Termux 不被系统杀掉\n\n#### 6.1 获取 wake lock：\n\n```bash\n      termux-wake-lock\n```\n\n通知栏里应显示 wake lock held。\n\n#### 6.2 华为/安卓电池设置：\n\n设置 -> 电池 -> 应用启动管理 -> Termux\n改为“手动管理”，允许：\n自启动\n关联启动\n后台活动\n\n设置 -> 电池 -> 更多电池设置/电池优化 -> Termux\n设为“不限制”。\n\n#### 6.3 最近任务里给 Termux 加锁（下拉卡片上的锁图标），\n防止一键清理时把它杀掉。\n\n#### 6.4 不要把 Termux 从最近任务里划掉；\n代理和 SSH 都不要随便停。\n\n### 7. 安装漫画源\n\n#### 7.1 打开 Venera -> 漫画源。\n\n#### 7.2 如果之前有旧的“哔哩漫画”源，先删除，避免版本冲突。\n\n#### 7.3 导入新源：\n\n来源库/从文件导入 -> 选择\n/storage/emulated/0/Download/bilimanga.js\n\n#### 7.4 确认源版本是 2.3.1 及以上。\n\n#### 7.5 打开源的设置，填写：\n\nAVIF 转换服务地址：\nhttp://127.0.0.1:8787\n（现在默认已经填好，一般不用改；如果被清空就重新填这个）\n\n启用 AVIF 转换服务：\n打开（默认打开；关闭后上面的地址和公共图片代理都无效）\n\n注意：\n- 必须是 http，不是 https；\n- 地址是 127.0.0.1，不是 localhost；\n- 末尾不要加 /；\n- 不要填 xxxx 占位符。\n\n“使用公共图片转换 wsrv.nl”：\n关闭。\n\n其他设置（字号、主题等）按自己喜好，不影响本教程。\n\n#### 7.6 登录（可选，看 VIP/购买章节时用）\n\n在漫画源页面点“登录”，会打开 WebView 登录页；完成 Cloudflare 验证并登录后返回即可。\n登录 cookie 会自动被章节页和图片请求带上，不需要手动填 Cookie。\n\n需要注册的话，登录页里有注册入口，源里也配置了 register.php。\n\n### 8. 打开章节验证\n\n#### 8.1 重要：改完设置后，把 Venera 从最近任务里划掉，\n或者 设置 -> 应用 -> Venera -> 强行停止，\n再重新打开。否则运行中的源实例可能还在用旧地址。\n\n#### 8.2 进入《飯罪系寫真偶像毫無抵抗力!?》第 1 餐。\n\n#### 8.3 看 Termux 代理日志：\n\ncat ~/avif-proxy.log\n\n成功时会出现：\n\nCONVERT image/webp in=274493B out=...\n\n#### 8.4 同时 Venera 里应该开始显示图片，底部进度会从 1/51 往后走。\n\n#### 8.5 第一张图会稍慢（源要先下载 AVIF，再 base64，再转码），\n后面会走代理缓存，快很多。\n\n### 9. 常见问题排查\n\n#### 9.1 浏览器打开 http://127.0.0.1:8787/health 没有 ok\n\n- 代理没启动：\n\n```bash\n        ps -ef | grep avif-proxy\n```\n\n没有就重新启动。\n- 端口被占用：\n\n```bash\n        pkill -f avif-proxy-termux.py\n```\n\n再启动。\n- 启动报错：\n前台运行 python avif-proxy-termux.py 看报错。\n\n#### 9.2 代理日志没有 CONVERT\n\n- 源没有把请求发到代理：\n检查 Venera 设置里的地址是不是 http://127.0.0.1:8787；\n强停 Venera 再打开。\n- 源版本不是 2.3.1 及以上：\n重新导入 Download/bilimanga.js。\n- 代理收到请求但转码失败：\n看日志里的 CONVERT ERROR，通常是 ffmpeg 没装好。\n\n#### 9.3 CONVERT ERROR\n\n- 确认 ffmpeg 可用：\n\n```bash\n        ffmpeg -version\n```\n\n- 重新安装：\n\n```bash\n        pkg install -y ffmpeg\n```\n\n- 确认脚本是最新版（带 /convert 接口）。\n\n#### 9.4 Venera 报 502 / DioException\n\n- 强停 Venera 再打开；\n- 确认代理在 127.0.0.1:8787；\n- 确认设置里没有 https、没有末尾 /、没有空格；\n- 确认源版本 2.3.1 及以上。\n\n#### 9.5 图片还是 AVIF 报错\n\n- 说明请求没有走新代理，或者源还是旧版；\n- 检查代理日志有没有 CONVERT；\n- 强停 Venera；\n- 删除旧源，重新导入 2.3.1 及以上。\n\n#### 9.6 之前配置过 localhost.run / cloudflared / wsrv\n\n- 这些现在都不需要了；\n- 停掉 cloudflared/SSH 隧道；\n- 源地址只用 http://127.0.0.1:8787；\n- 公共 wsrv 关闭。\n\n#### 9.7 手机重启后\n\n- 重新打开 Termux；\n- termux-wake-lock；\n- nohup python avif-proxy-termux.py > ~/avif-proxy.log 2>&1 &\n- curl http://127.0.0.1:8787/health 确认 ok；\n- Venera 直接看，不用改源设置。\n\n### 10. 日常维护\n\n- Termux 保持后台；\n- wake lock 保持；\n- 电池优化设为不限制；\n- 代理日志变大时可以清空：\n\n```bash\n    > ~/avif-proxy.log\n```\n\n- 不需要时停止代理：\n\n```bash\n    pkill -f avif-proxy-termux.py\n```\n\n- 不再使用时，把源设置里的地址清空即可。\n\n### 11. 安全说明\n\n- 代理只监听 127.0.0.1，只有本机可以访问；\n- 不要在脚本里把 HOST 改成 0.0.0.0 后暴露到公网；\n- /convert 只接收本机源发来的 AVIF，不访问任意 URL；\n- 漫画图片不会经过第三方服务器。\n\n### 12. 一句话总结\n\n源用 App 的网络取 AVIF，Termux 里的 ffmpeg 只负责把 AVIF 转成 WebP，\n全程 127.0.0.1，不需要电脑、不需要隧道、不需要公共代理。\n最终设置只有一行：http://127.0.0.1:8787\n";
 
 const B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -462,14 +462,21 @@ function base64ToBytes(str) {
 class BiliManga extends ComicSource {
   name = "哔哩漫画";
   key = "bilimanga";
-  version = "2.4.7"; // 2.4.7 教程提示看 AVIF 时不要开代理软件/VPN
+  version = "2.5.3"; // 2.5.3 新增公共图片代理 api.bysages.com 选项
   minAppVersion = "1.6.0";
   help = TUTORIAL_TEXT;
 
   url = "https://cdn.jsdelivr.net/gh/LX7kM9/venera-configs@main/bilimanga.js";
   _imageQueue = Promise.resolve();
+  searchQueue = Promise.resolve();
+  searchHttpClient = "";
 
   settings = {
+    nativeAvif: {
+      title: "客户端支持直接显示 AVIF（直连原图，不走本地转换）",
+      type: "switch",
+      default: false,
+    },
     avifConvert: {
       title: "启用 AVIF 转换服务（总开关）",
       type: "switch",
@@ -483,6 +490,11 @@ class BiliManga extends ComicSource {
     },
     publicImageProxy: {
       title: "使用公共图片转换 wsrv.nl（可能被网络屏蔽，失败就关掉）",
+      type: "switch",
+      default: false,
+    },
+    publicImageProxy2: {
+      title: "使用公共图片转换 api.bysages.com（可直接把 AVIF 转 WebP，失败就关掉）",
       type: "switch",
       default: false,
     },
@@ -1027,47 +1039,296 @@ class BiliManga extends ComicSource {
     optionList: [],
   };
 
+  parseSingleDetail(body) {
+    const html = String(body || "");
+
+    // 详情页有 <img class="book-cover" …>（结果列表页里 book-cover 是 div 而不是 img），
+    // 用它把详情页和「没有结果」的空页区分开。
+    if (!/<img[^>]*class="book-cover"(?:\s|>|")[^>]*>/.test(html)) {
+      return null;
+    }
+
+    // id：优先取分享链接里的（share.linovelib.net/857-0），其次目录链接 /read/857/catalog
+    let id = "";
+    const share = /id="shareurl"[^>]*value="([^"]+)"/.exec(html);
+
+    if (share) {
+      const m = /(\d+)-/.exec(share[1]);
+
+      if (m) {
+        id = m[1];
+      }
+    }
+
+    if (!id) {
+      const m = /\/read\/(\d+)\/catalog/.exec(html);
+
+      if (m) {
+        id = m[1];
+      }
+    }
+
+    if (!id) {
+      const m = /\/detail\/(\d+)\.html/.exec(html);
+
+      if (m) {
+        id = m[1];
+      }
+    }
+
+    if (!id) {
+      return null;
+    }
+
+    let title = "";
+    const h1 = /<h1[^>]*>([\s\S]{1,120}?)<\/h1>/.exec(html);
+
+    if (h1) {
+      title = h1[1].replace(/<[^>]+>/g, "").trim();
+    }
+
+    if (!title) {
+      const bt = /<h4[^>]*class="book-title"[^>]*>([\s\S]{1,120}?)<\/h4>/.exec(html);
+
+      if (bt) {
+        title = bt[1].replace(/<[^>]+>/g, "").trim();
+      }
+    }
+
+    let cover = "";
+    const cv =
+      /<img[^>]*class="book-cover"[^>]*src="([^"]+)"/.exec(html) ||
+      /<img[^>]*src="([^"]+)"[^>]*class="book-cover"/.exec(html);
+
+    if (cv) {
+      cover = cv[1];
+    }
+
+    return new Comic({
+      id: id,
+      title: title || id,
+      cover: this.coverKey(cover),
+      subTitle: "",
+    });
+  }
+
+  // 从分页链接中提取最大页数
+  async unlockSearch(headers) {
+    // 站点是 jieqi 系 CMS，搜索前必须走完一次 search_guard 三件套换「一次性票据」：
+    //   GET /search.html                       -> 下发 jieqiSearchCss
+    //   GET /search.html?search_guard=css
+    //   GET /search.html?search_guard=js       -> 下发 jieqiSearchJs
+    //   GET /search.html?search_guard=redeem   -> 下发**一次性** jieqiSearchTicket
+    // 票据用一次就废，所以每次搜索都要重新走一遍；旧票据残留会让服务端直接回空页。
+    // 这里把守卫类 cookie 先置空（而不是 deleteCookies，避免连登录 cookie 一起丢），
+    // 保证换到的是新票据。
+    Network.setCookies(this.baseUrl, [
+      new Cookie({ name: "jieqiSearchCss", value: "", domain: "www.bilimanga.net" }),
+      new Cookie({ name: "jieqiSearchJs", value: "", domain: "www.bilimanga.net" }),
+      new Cookie({ name: "jieqiSearchTicket", value: "", domain: "www.bilimanga.net" }),
+    ]);
+
+    const htmlHeaders = Object.assign({}, headers, {
+      "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    });
+
+    const url = this.baseUrl + "/search.html";
+    this.checkSearchResponse(await Network.get(url, htmlHeaders), "搜索页面");
+    this.checkSearchResponse(await Network.get(url + "?search_guard=css", {
+      ...htmlHeaders, Accept: "text/css,*/*;q=0.1",
+    }), "搜索准备");
+
+    const js = await Network.get(url + "?search_guard=js", { ...htmlHeaders, Accept: "*/*" });
+    this.checkSearchResponse(js, "搜索准备");
+    const m = /jieqiSearchJs=([^";]+)/.exec(String(js.body || ""));
+    if (m) {
+      Network.setCookies(this.baseUrl, [
+        new Cookie({ name: "jieqiSearchJs", value: m[1], domain: "www.bilimanga.net" }),
+      ]);
+    }
+
+    const result = await Network.get(url + "?search_guard=redeem&r=" + Date.now(), {
+      ...htmlHeaders, Accept: "*/*", "X-Requested-With": "XMLHttpRequest",
+    });
+    this.checkSearchResponse(result, "搜索准备");
+  }
+
+  checkSearchResponse(response, label) {
+    const body = String(response.body || "");
+    if (response.status === 403 ||
+        /<title[^>]*>\s*(?:Just a moment|Attention Required)/i.test(body)) {
+      throw new Error(label + "需要原站验证，请在浏览器打开哔哩漫画搜索页确认");
+    }
+    if (response.status === 429) throw new Error(label + "过于频繁，请稍后重试");
+    if (response.status !== 200) throw new Error(label + "返回 HTTP " + response.status);
+    return body;
+  }
+
+  isSearchChallenge(body) {
+    return /<title[^>]*>\s*(?:搜尋|搜索|搜寻)\s*(?:驗證|验证)\s*<\/title>/i.test(String(body || ""));
+  }
+
+  async submitSearchCode(body, url, headers, retry) {
+    const doc = new HtmlDocument(body);
+    let imagePath;
+    let fields;
+    try {
+      const form = doc.querySelector('form[method="post"]');
+      const action = form?.attributes.action?.trim();
+      if (!form || (action && action !== url && this.baseUrl + action !== url) ||
+          !form.querySelector('input[name="search_code"]')) {
+        throw new Error("原站验证码表单无法识别");
+      }
+      imagePath = form.querySelector("#search-captcha")?.attributes.src;
+      fields = ["searchkey", "searchtype", "search_challenge"].map(name => {
+        const value = form.querySelector('input[type="hidden"][name="' + name + '"]')?.attributes.value;
+        if (!value) throw new Error("原站验证码表单缺少必要字段");
+        return name + "=" + encodeURIComponent(value);
+      });
+    } finally {
+      doc.dispose();
+    }
+    if (!/^\/checkcode\.php\?[^#\s]+$/.test(imagePath || "")) {
+      throw new Error("原站验证码图片地址无效");
+    }
+    if (retry) imagePath += "&refresh=" + Date.now();
+    const image = await Network.fetchBytes("GET", this.baseUrl + imagePath, {
+      ...headers, Referer: url, Accept: "image/*", "cache-time": "no",
+    });
+    if (image.status !== 200) throw new Error("验证码图片加载失败，HTTP " + image.status);
+    BiliManga.validateImageBytes(image.body);
+
+    const title = retry ? "验证未通过，请输入新图片上的验证码" : "请输入哔哩漫画的图片验证码";
+    // 验证码原图只有 61x22，直接显示太小；用内置 PNG 编解码器放大 3 倍再交给弹窗
+    let captchaImage = image.body;
+    try {
+      captchaImage = prepareCaptchaImage(image.body) || image.body;
+    } catch (e) {}
+    const code = await UI.showInputDialog(title, value =>
+      /^[A-Za-z0-9]{4}$/.test(value.trim()) ? null : "请输入图片中的 4 位字母或数字", captchaImage);
+    if (code == null) throw new Error("已取消搜索验证");
+    fields.push("search_code=" + encodeURIComponent(code.trim()));
+    return Network.post(url, { ...headers, Referer: url,
+      "Content-Type": "application/x-www-form-urlencoded;charset=utf-8",
+    }, fields.join("&"));
+  }
+  searchUrl(href, detail) {
+    let path = String(href || "").trim();
+    if (path.startsWith("?") && !detail) path = "/search.html" + path;
+    if (path.startsWith("https://") || path.startsWith("//")) {
+      const absolute = path.startsWith("//") ? "https:" + path : path;
+      if (!absolute.startsWith(this.baseUrl + "/")) return null;
+      path = absolute.slice(this.baseUrl.length);
+    } else if (!path.startsWith("/")) {
+      path = "/" + path;
+    }
+    const valid = detail
+      ? /^\/detail\/\d+\.html(?:\?[^#]*)?$/.test(path)
+      : /^\/search\.html\?[^#]+$/.test(path) ||
+        /^\/search\/[^\s/?#\\]+_[1-9]\d*\.html$/.test(path);
+    return valid ? this.baseUrl + path : null;
+  }
+
+  async runSearch(keyword, next) {
+    let httpClient = this.searchHttpClient;
+    const appVersion = typeof APP === "undefined" ? "" : String(APP.version || "");
+    const [major, minor, patch] = appVersion.split(".").map(part => parseInt(part, 10));
+    const canSwitchClient = major > 1 || (major === 1 && (minor > 6 || (minor === 6 && patch >= 3)));
+    for (let attempt = 0; ; attempt++) {
+      const url = this.baseUrl + "/search.html";
+      const headers = { ...this.pageHeaders(), Referer: url };
+      if (httpClient) headers.http_client = httpClient;
+      try {
+        let response;
+        let responseUrl = next || url;
+        if (next == null) {
+          await this.unlockSearch(headers);
+          response = await Network.post(url, {
+            ...headers, "Content-Type": "application/x-www-form-urlencoded;charset=utf-8",
+          }, "searchkey=" + encodeURIComponent(keyword));
+        } else {
+          response = await Network.get(next, { ...headers, "cache-time": "no" });
+        }
+
+        for (let verification = 0; ; verification++) {
+          if ([301, 302, 303, 307, 308].includes(response.status)) {
+            const loc = response.headers?.location || response.headers?.Location;
+            const target = this.searchUrl(loc, true) || this.searchUrl(loc, false);
+            if (target) {
+              response = await Network.get(target, { ...headers, "cache-time": "no" });
+              responseUrl = target;
+            }
+          }
+          if (!this.isSearchChallenge(response.body)) break;
+          if (verification === 2) throw new Error("原站连续两次未通过验证码，请重试搜索");
+          response = await this.submitSearchCode(response.body, responseUrl, headers, verification > 0);
+        }
+
+        const body = this.checkSearchResponse(response, "搜索请求");
+        if (!/<\/html\s*>/i.test(body)) throw new Error("搜索网页传输不完整");
+        const result = this.parseSearchResults(body, next);
+        this.searchHttpClient = httpClient;
+        return result;
+      } catch (error) {
+        const message = error?.message || String(error);
+        const transportFailure = /tls handshake|HandshakeException|terminated during handshake|UnexpectedEof|connection reset|ECONNRESET/i.test(message)
+          && !/certificat|证书/i.test(message);
+        if (attempt !== 0 || !canSwitchClient || !transportFailure) {
+          if (transportFailure) throw new Error("搜索连接在 HTTPS 握手阶段中断，请检查当前网络后重试");
+          throw new Error("搜索加载失败，" + message);
+        }
+        httpClient = httpClient ? "" : "dart:io";
+      }
+    }
+  }
+
+  parseSearchResults(body, currentPage) {
+    const doc = new HtmlDocument(body);
+    try {
+      const title = doc.querySelector("head title")?.text || "";
+      if (!/(?:搜索|搜尋|搜寻)[\s　]*(?:結果|结果)/.test(title)) {
+        const single = this.parseSingleDetail(body);
+        if (single) return { comics: [single], next: null };
+        throw new Error("原站未返回搜索结果页，请稍后重试");
+      }
+      const comics = this.checkedBookList(body);
+      const href = doc.querySelector(".pagelink a.next")?.attributes.href;
+      const next = this.searchUrl(href, false);
+      return { comics, next: comics.length && next !== currentPage ? next : null };
+    } finally {
+      doc.dispose();
+    }
+  }
+
   search = {
-    load: async function(keyword, options, page) {
+    loadNext: async (keyword, options, next) => {
       const kw = String(keyword == null ? "" : keyword).trim();
-      if (!kw) return { comics: [], maxPage: 1 };
-
-      const variants = this.searchVariants(kw);
-      let gotEmptyResult = false;
-      let emptyTotal = null;
-      let gotLimited = false;
-      let gotCaptcha = false;
-
-      for (let i = 0; i < variants.length; i++) {
-        if (i > 0) {
-          try { await new Promise(function(r) { setTimeout(r, 6000); }); } catch (e) {}
-        }
-
-        const r = await this.runSearch(variants[i], 1);
-
-        if (r && r.comics && r.comics.length > 0) return r;
-        if (r && r.empty) {
-          gotEmptyResult = true;
-          if (r.total !== null && r.total !== undefined) emptyTotal = r.total;
-        }
-        if (r && r.captchaRequired) gotCaptcha = true;
-        if (r && r.limited) {
-          gotLimited = true;
-          break;
-        }
+      if (!kw) return { comics: [], next: null };
+      const nextUrl = next == null ? null : this.searchUrl(next, false);
+      if (next != null && !nextUrl) {
+        throw new Error("原站搜索分页链接无效");
       }
 
-      if (gotLimited) throw "搜索过于频繁，请等 5~10 秒后再试。";
-      if (gotCaptcha) throw "搜索验证码未通过。若反复失败，可在浏览器搜索漫画后复制详情链接到 Venera 解析。";
-      if (gotEmptyResult) {
-        const suffix = emptyTotal !== null ? "（站内共有 " + emptyTotal + " 条记录）" : "";
-        throw "未搜到「" + kw + "」相关漫画" + suffix + "。可缩短关键词、换用简体/繁体再试，或在浏览器搜索后复制链接到 Venera 解析。";
-      }
-      throw "搜索未通过源站校验，建议复制漫画详情链接到 Venera 解析。";
-    }.bind(this),
+      // 搜索表单的会话 cookie 由同一源共用，准备和提交须按顺序执行。
+      const task = this.searchQueue.then(async () => {
+        if (nextUrl) return this.runSearch(kw, nextUrl);
+        const variants = this.searchVariants(kw);
+        const first = await this.runSearch(variants[0], null);
+        if (first.comics.length || variants.length === 1) return first;
+        await new Promise(resolve => setTimeout(resolve, 6000));
+        return this.runSearch(variants[1], null);
+      });
+      this.searchQueue = task.catch(() => {});
+      return task;
+    },
     optionList: [],
     enableTagsSuggestions: false,
   };
+
+  // 站点搜索对含全角符号的书名经常直接搜不到：实测「K－ON！輕音部」→ 0 条，
+  // 但同一本书用「輕音部」→ 2 条；「ONE PIECE ～海賊王～」和「海賊王」则都能搜到。
+  // 所以只要查询里带符号（全角标点/破折号等）且含中日文，就**先拿中日文片段去搜**，
+
 
   enqueueImage(task) {
       const next = this._imageQueue.then(task, task);
@@ -1083,6 +1344,10 @@ class BiliManga extends ComicSource {
       ? String(this.loadSetting("avifProxyUrl") || "").trim().replace(/\/+$/, "")
       : "";
     const publicProxy = avifEnabled && (this.loadSetting("publicImageProxy") === true || String(this.loadSetting("publicImageProxy")) === "true");
+    const publicProxy2 = avifEnabled && (this.loadSetting("publicImageProxy2") === true || String(this.loadSetting("publicImageProxy2")) === "true");
+    if (publicProxy2) {
+      candidates.unshift("https://api.bysages.com/img/w_1600,f_webp/" + String(url || ""));
+    }
     if (publicProxy) {
       const raw = String(url || "");
       const base = raw.replace(/\?.*$/, "");
@@ -1122,8 +1387,9 @@ class BiliManga extends ComicSource {
                 return res.body;
               }
               if (format === "avif") {
-                last = "AVIF";
-                break;
+                // 新版 Venera / 支持 AVIF 解码的客户端可以直接显示原始 AVIF。
+                // 本地转换失败时回退到它，避免一直报“图床只返回 AVIF”。
+                return res.body;
               }
               last = "返回格式不支持：" + format;
               break;
@@ -1145,6 +1411,102 @@ class BiliManga extends ComicSource {
       throw "图片加载失败（可能被站点限流）：" + last;
     });
   }
+
+  parseCatalog(html, comicId) {
+    const doc = new HtmlDocument(html);
+    try {
+      const catalog = doc.getElementById("volumes") || doc.getElementById("catelogX") || doc;
+      const chapters = new Map();
+      const titleCounts = new Map();
+      for (const link of catalog.querySelectorAll('li.chapter-li a[href*="/read/"]')) {
+        const href = link.attributes.href || "";
+        const match = href.match(/^(?:(?:https:)?\/\/(?:www\.)?bilimanga\.net)?\/read\/(\d+)\/(\d+)\.html(?:[?#].*)?$/i);
+        const title = link.text.trim();
+        if (!match || match[1] !== String(comicId) || !title || chapters.has(match[2])) continue;
+        chapters.set(match[2], { title, link });
+        titleCounts.set(title, (titleCounts.get(title) || 0) + 1);
+      }
+
+      // Retain the website's order for volumes, installments and extras.
+      // Keep the original chapter IDs so saved reading positions still resolve.
+      return new Map(Array.from(chapters, ([id, { title, link }]) => {
+        if (titleCounts.get(title) === 1) return [id, title];
+        for (let node = link.parent; node; node = node.parent) {
+          if (!node.classNames.includes("catalog-volume")) continue;
+          const volume = node.querySelector(".chapter-bar h3")?.text.trim();
+          if (volume) return [id, volume + " · " + title];
+          break;
+        }
+        return [id, title];
+      }));
+    } finally {
+      doc.dispose();
+    }
+  }
+
+  parseChapterImages(html, comicId, epId) {
+    const doc = new HtmlDocument(html);
+    try {
+      const content = doc.getElementById("acontentz");
+      if (!content) return [];
+      const readerImages = content.querySelectorAll("img.imagecontent");
+      const nodes = readerImages.length ? readerImages : content.querySelectorAll("img");
+      const images = [];
+      const seen = new Set();
+      for (const image of nodes) {
+        const attributes = image.attributes;
+        for (const value of [attributes["data-src"], attributes.src]) {
+          const src = String(value || "").trim().replace(/^\/\//, "https://");
+          const host = /^https?:\/\/(?:[a-z0-9-]+\.)*motiezw\.com\//i.exec(src);
+          if (!host) continue;
+          const file = src.slice(host[0].length).match(/^(\d+)\/(\d+)\/(\d+)\/(\d+)\.avif(?:[?#].*)?$/i);
+          if (file && (file[2] !== String(comicId) || file[3] !== String(epId))) continue;
+          if (!seen.has(src)) {
+            seen.add(src);
+            images.push({src, series: file?.[1], index: file ? Number(file[4]) : null});
+          }
+          break;
+        }
+      }
+
+      const urls = images.map(image => image.src);
+      const fixedPages = 5;
+      if (urls.length <= fixedPages + 1 || !readerImages.length) return urls;
+
+      const first = images[0];
+      const alreadyOrdered = first.series !== undefined && Number.isSafeInteger(first.index) &&
+        images.every((image, i) => image.series === first.series && image.index === first.index + i);
+      if (alreadyOrdered) return urls; // Older reader responses can already be in reading order.
+
+      const params = doc.querySelectorAll("script:not([src])")
+        .map(script => script.text.match(/\bReadParams\s*=\s*\{([^}]+)\}/)?.[1])
+        .find(Boolean);
+      const chapter = params?.match(/\bchapterid\s*:\s*['"](\d+)['"]/)?.[1];
+      const seed = Number(chapter);
+      if (chapter !== String(epId) || !Number.isSafeInteger(seed)) return urls;
+
+      // 还原站点阅读顺序：前 5 张固定，其余按站点算法洗牌。
+      // 站点真实算法在混淆过的 chapterlog.js 里：种子 = chapterid * 689 + 149，
+      // 之后是 Fisher-Yates（乘数 9302、加数 49397、模 233280）。
+      // 旧版本误用了 ((seed % 233280) * 533 + 373) % 233280，种子算错，导致第 6 张起顺序全乱。
+      const order = urls.slice(fixedPages).map((_, index) => index);
+      let state = seed * 689 + 149;
+      for (let i = order.length - 1; i > 0; i--) {
+        state = (state * 9302 + 49397) % 233280;
+        const j = Math.floor(state * (i + 1) / 233280);
+        [order[i], order[j]] = [order[j], order[i]];
+      }
+      const result = urls.slice();
+      for (const [domIndex, readerIndex] of order.entries()) {
+        result[fixedPages + readerIndex] = urls[fixedPages + domIndex];
+      }
+      return result;
+    } finally {
+      doc.dispose();
+    }
+  }
+
+  // 单本漫画
 
   comic = {
     idMatch: "^\\d+$",
@@ -1186,18 +1548,8 @@ class BiliManga extends ComicSource {
       if (summary) description = summary.text.trim();
       doc.dispose();
 
-      let chapters = new Map();
       let catalog = await this.fetchBody("catalog", this.baseUrl + "/read/" + id + "/catalog");
-      let cdoc = new HtmlDocument(catalog);
-      for (let a of cdoc.querySelectorAll('li.chapter-li a[href*="/read/"]')) {
-        let href = a.attributes["href"] || "";
-        let m = href.match(/\/read\/\d+\/(\d+)\.html/);
-        if (!m) continue;
-        let chTitle = a.text ? a.text.trim() : "";
-        if (!chTitle) continue;
-        chapters.set(m[1], chTitle);
-      }
-      cdoc.dispose();
+      const chapters = this.parseCatalog(catalog, id);
 
       if (chapters.size === 0) throw "未解析到章節列表";
 
@@ -1225,17 +1577,7 @@ class BiliManga extends ComicSource {
       );
       if (res.status !== 200) throw "章节请求失败: " + res.status;
       let body = res.body;
-      let doc = new HtmlDocument(body);
-      let images = [];
-      let content = doc.querySelector("#acontentz") || doc;
-      for (let img of content.querySelectorAll("img")) {
-        let src = img.attributes["data-src"] || img.attributes["src"] || "";
-        if (!src) continue;
-        src = this._abs(src);
-        if (src.indexOf("motiezw.com") === -1) continue;
-        if (images.indexOf(src) === -1) images.push(src);
-      }
-      doc.dispose();
+      let images = this.parseChapterImages(body, comicId, epId);
       if (images.length === 0) throw "未解析到圖片（可能需要移動端環境，或章節為 VIP）";
 
       const hasAvif = images.some(function(u) { return /\.avif(\?|$)/i.test(u); });
@@ -1281,6 +1623,22 @@ class BiliManga extends ComicSource {
       const targetUrl = IMG_PROXY_TEMPLATE ? IMG_PROXY_TEMPLATE.split("{url}").join(encodeURIComponent(realUrl)) : realUrl;
       const headers = profiles[0];
       const source = this;
+      const nativeAvif = this.loadSetting("nativeAvif") === true || String(this.loadSetting("nativeAvif")) === "true";
+      if (nativeAvif) {
+        const buildNative = function(i) {
+          const h = profiles[i < profiles.length ? i : profiles.length - 1];
+          return {
+            url: targetUrl,
+            method: "GET",
+            headers: h,
+            onResponse: function(buffer) { return BiliManga.validateImageBytes(buffer); },
+            onLoadFailed: function() {
+              return i + 1 < profiles.length ? buildNative(i + 1) : null;
+            },
+          };
+        };
+        return buildNative(0);
+      }
       const trigger = this.baseUrl + "/themes/mobile/images/book-cover-no.svg";
       const build = function(attempt) {
         return {
